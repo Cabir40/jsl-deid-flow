@@ -1,0 +1,73 @@
+"""Train a ModernBERT PHI NER model with vendor/finetune_phi.py.
+
+params: base (model name) + base_path, train / eval: [{name, path}] (CoNLLs from config.yaml, the library or the app's
+        cleaned CoNLLs; plain names = config.yaml data.conll), label_map ({data label: model label | O}, applied to copies
+        of the CoNLLs in the job folder before training), epochs, lr, batch, max_len, seed, threads, output
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+from steps.common import VENDOR, C, load_job, run
+
+job, P, cfg = load_job()
+conll = C.named(cfg, "data", "conll")
+bert = {**C.named(cfg, "models", "bert"), **C.trained_models(cfg)}
+out = C.place(cfg, "bert", P["output"])                      # models/bert/<name> (the model in its model/ folder)
+
+def conll_path(x):
+    return x["path"] if isinstance(x, dict) else conll[x]
+
+
+base = P.get("base_path") or bert[P["base"]]
+train_paths = [conll_path(x) for x in P["train"]]
+eval_paths = [conll_path(x) for x in P.get("eval") or []]
+if P.get("label_map"):                                   # the training stage's label map: on copies, never the files
+    import json
+    from pathlib import Path
+    from server import labels as LBL
+    m = LBL.clean_map(P["label_map"])
+    data = job / "data"
+    done = []
+    for role, paths in (("train", train_paths), ("eval", eval_paths)):
+        for i, src in enumerate(list(paths)):
+            dst = data / f"{role}_{i}_{Path(src).stem}.conll"
+            r = LBL.apply_map(Path(src), dst, m)
+            paths[i] = str(dst)
+            done.append({"role": role, "file": Path(src).name, "tags_changed": r["tags_changed"], "labels": LBL.stats(dst)["labels"]})
+    print("label map: " + ", ".join(f"{a} -> {b}" for a, b in m.items()), flush=True)
+    for d in done:
+        print(f"  {d['role']:5s} {d['file']}: {d['tags_changed']} tags changed", flush=True)
+    model_part = LBL.model_map_needed(Path(base), m)   # the map also renames / merges / drops the model's own labels
+    msum = None
+    if model_part:
+        print("model labels: " + ", ".join(f"{a} -> {b}" for a, b in model_part.items()) + " (a relabeled copy of the base)", flush=True)
+        msum = LBL.relabel_model(Path(base), job / "base_relabeled", model_part)
+        base = msum["path"]
+        for t, src in msum["merged"].items():
+            print(f"  merged {' + '.join(src)} -> {t} (the new row starts as their mean)", flush=True)
+        for a_, b_ in msum["renamed"].items():
+            print(f"  renamed {a_} -> {b_}", flush=True)
+        if msum["dropped"]:
+            print(f"  dropped {', '.join(msum['dropped'])}", flush=True)
+        print(f"  model outputs: {msum['labels_before']} -> {msum['labels_after']}", flush=True)
+    (data / "label_map.json").write_text(json.dumps({"map": m, "files": done, "model": msum}, indent=1))
+cmd = [sys.executable, VENDOR / "finetune_phi.py", "--base", base, "--out", out,
+       "--train", *train_paths,
+       "--epochs", P["epochs"], "--lr", P["lr"], "--bs", P["batch"], "--max-len", P["max_len"], "--seed", P["seed"]]
+if P.get("eval"):
+    cmd += ["--eval", *eval_paths]
+threads = int(P.get("threads") or 0) or (os.cpu_count() or 1)   # torch CPU threads; 0 = every vCPU
+cmd += ["--threads", threads]
+for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ[v] = str(threads)
+print("command:\n  " + " ".join(str(c) for c in cmd), f"\n  CPU threads: {threads}" + (" (every vCPU)" if not P.get("threads") else "") + "\n",
+      flush=True)
+run(cmd)
+try:                                                     # keep what the app knows about it (info panels)
+    from server import datainfo as _DI
+    _DI.info(cfg, "bert", out / "model")
+except Exception as _e:                                   # noqa: BLE001
+    print("info:", _e, flush=True)
+print("\nDONE ->", out)

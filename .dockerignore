@@ -1,0 +1,26 @@
+# never in the image: local settings, data, models, results, keys
+.git
+**/__pycache__
+**/*.pyc
+config.yaml
+library.yaml
+runs/
+outputs/
+data/
+# models: only the built-in rule sets' rules.yaml goes into the image (never a model copied in here)
+models/**
+!models/rule_based/*/rules.yaml
+flows/
+secrets/
+cache/
+keys/
+*.parquet
+*.conll
+*.csv
+*.jsonl
+*.safetensors
+*.json.key
+web/node_modules/
+web/dist/
+config_backups/
+*.log

@@ -1,0 +1,159 @@
+import { useEffect, useMemo, useState } from "react";
+import { RulePicker, RuleSetsCard } from "../components/rules";
+import { api, type Job } from "../api";
+import { JobDetail, JobsTable, PreannotationBrowser } from "../components/jobs";
+import { Chart, NumIn, Picks, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
+import { defaults, FIELDS, fieldHelp, KIND_COLOR, KIND_LABEL, selectOptions, shown, STAGE_PAGE } from "../stages";
+import { fmtDur, isToday, usePoll } from "../util";
+
+// ---------------------------------------------------------------- overview
+function RunningCard({ name }: { name: string }) {
+  const { go } = useApp();
+  const [j] = usePoll(() => api.job(name, 14), 3000, [name]);
+  if (!j) return <div className="card"><div className="empty">loading…</div></div>;
+  const res = j.resources || [], last = res[res.length - 1], m = j.metrics;
+  return (
+    <div className="card">
+      <header><Pill status={j.status} /><span className="t link" onClick={() => go(`#/jobs/${j.name}`)}>{j.label || j.name}</span><span className="spacer" /><span className="m">{fmtDur(j.duration)}</span></header>
+      <div className="body">
+        <ProgressBar p={j.progress} status={j.status} />
+        <div className="charts">
+          <Chart title="job CPU · cores" value={last?.job_cores.toFixed(1) ?? "—"}><Spark pts={res.map((r) => [r.t, r.job_cores])} color="#f2b441" /></Chart>
+          <Chart title="job RAM · GB" value={last?.job_ram_gb.toFixed(1) ?? "—"}><Spark pts={res.map((r) => [r.t, r.job_ram_gb])} color="#5aa9f2" /></Chart>
+          {m && m.loss.length > 1
+            ? <Chart title="train loss" value={m.loss[m.loss.length - 1][1].toFixed(3)}><Spark pts={m.loss} color="#3fd68f" /></Chart>
+            : <Chart title="machine CPU %" value={last ? `${last.cpu_pct.toFixed(0)}%` : "—"}><Spark pts={res.map((r) => [r.t, r.cpu_pct])} color="#a58bf5" max={100} /></Chart>}
+        </div>
+        <pre className="tail mt">{(j.log || "").split("\n").slice(-6).join("\n") || "(no output yet)"}</pre>
+      </div>
+    </div>
+  );
+}
+
+export function Overview() {
+  const { jobs, go } = useApp();
+  const running = (jobs || []).filter((j) => j.status === "running");
+  const today = (jobs || []).filter((j) => isToday(j.started));
+  const lastAudit = (jobs || []).find((j) => j.step === "audit" && j.status === "done");
+  const stopped = (jobs || []).filter((j) => j.status === "stopped" && j.step === "prediction");
+  return (
+    <div className="scroll">
+      <div className="head"><h1>Overview</h1><span className="sub">{new Date().toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })} · refreshes every 4 s</span></div>
+      <div className="stats">
+        <div className="stat"><div className="k">running</div><div className="v y">{running.length}</div></div>
+        <div className="stat"><div className="k">done today</div><div className="v g">{today.filter((j) => j.status === "done").length}</div></div>
+        <div className="stat"><div className="k">failed today</div><div className="v r">{today.filter((j) => j.status === "failed").length}</div></div>
+        <div className="stat"><div className="k">stopped pre-annotations</div><div className="v">{stopped.length}<small>resumable</small></div></div>
+        <div className="stat"><div className="k">last audit</div><div className="v" style={{ fontSize: 15, marginTop: 7 }}>{lastAudit?.result || "—"}</div></div>
+      </div>
+      {running.length > 0
+        ? <div className="grid2e">{running.slice(0, 4).map((j) => <RunningCard key={j.name} name={j.name} />)}</div>
+        : <div className="card"><div className="empty">No job running. Start one from the Flow, or from a stage page.</div></div>}
+      <div className="card mt">
+        <header><span className="t">Jobs</span><span className="m">newest first · click to open</span><span className="spacer" /><span className="link mono" onClick={() => go("#/jobs")}>all jobs →</span></header>
+        <JobsTable jobs={jobs ? jobs.slice(0, 15) : null} onPick={(n) => go(`#/jobs/${n}`)} />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- one stage: form + jobs
+export function StagePage({ stage }: { stage: string }) {
+  const { cfg, cat, toast, reloadJobs } = useApp();
+  const spec = cfg?.stages[stage];
+  const [params, setParams] = useState<Record<string, any>>({});
+  const [inputs, setInputs] = useState<Record<string, string[]>>({});
+  const [sel, setSel] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [jobs, reload] = usePoll(() => api.jobs(spec?.step || stage), 3000, [stage, spec?.step]);
+  useEffect(() => { setParams(defaults(stage, cfg)); setInputs({}); setSel(null); }, [stage, cfg?.path]);   // eslint-disable-line
+  useEffect(() => { if (!sel && jobs?.length) setSel(jobs[0].name); }, [jobs, sel]);
+  if (!cfg || !spec) return <div className="scroll"><div className="empty">loading…</div></div>;
+  const page = STAGE_PAGE[stage];
+  const start = () => {
+    setBusy(true);
+    api.startStage(stage, { inputs, params })
+      .then((j) => { toast(`started ${j.name}`, "ok"); setSel(j.name); reload(); reloadJobs(); })
+      .catch((e) => toast(e.message, "err")).finally(() => setBusy(false));
+  };
+  return (
+    <div className="scroll">
+      <div className="head"><h1>{page.n} · {page.title}</h1><span className="sub">{page.blurb}</span></div>
+      <div className="card">
+        <header><span className="t">New {spec.label.toLowerCase()} job</span><span className="m">or add it to the Flow</span><span className="spacer" />
+          <button className="btn primary" disabled={busy} onClick={start}>▶ Start</button></header>
+        <div className="body">
+          <div className="form" style={{ gridTemplateColumns: `repeat(${Math.min(3, spec.inputs.length)}, minmax(0, 1fr))` }}>
+            {spec.inputs.map((i) => (
+              <div className="field" key={i.key}>
+                <label>{i.key}{i.role ? ` (${i.role})` : ""} · {i.kinds.map((k) => KIND_LABEL[k]).join(" / ")}{i.min === 0 ? " · optional" : ""}</label>
+                <Picks items={(cat || []).filter((a) => i.kinds.includes(a.kind) && (a.exists !== false))} value={inputs[i.key] || []}
+                  multi={i.max > 1} onChange={(v) => setInputs({ ...inputs, [i.key]: v })} />
+              </div>))}
+          </div>
+          <div className="form mt">
+            {(FIELDS[stage] || []).filter((f) => shown(f, params)).map((f) => (
+              <div className="field" key={f.key}>
+                <label>{f.label}</label>
+                {f.type === "select" ? <Select value={params[f.key]} options={selectOptions(f, params[f.key])} onChange={(v) => setParams({ ...params, [f.key]: v })} />
+                  : f.type === "text" ? <TextIn value={params[f.key]} onChange={(v) => setParams({ ...params, [f.key]: v })} />
+                    : <NumIn value={params[f.key]} float={f.type === "float"} onChange={(v) => setParams({ ...params, [f.key]: v })} />}
+                {fieldHelp(f, params) && <div className="help">{fieldHelp(f, params)}</div>}
+              </div>))}
+          </div>
+          {stage === "prediction" && <div className="note mt">Spark (config.yaml): master {cfg.spark["spark.master"]} · driver memory {cfg.spark["spark.driver.memory"]} · ONNX threads {cfg.spark["spark.jsl.settings.onnx.intraOpNumThreads"]} · partitions per batch {cfg.repartition}{params.split !== "all" && cfg.split?.stratify ? ` · the split is stratified by ${cfg.split.stratify}` : ""}</div>}
+          {stage === "build_pipeline" && <div className="mt"><RulePicker value={params.rules} edit onChange={(v) => setParams({ ...params, rules: v })} /></div>}
+          {stage === "train_bert" && <div className="note mt">CPU threads 0 = every vCPU ({cfg.cpus} here). Training is CPU heavy: one training at a time.</div>}
+        </div>
+      </div>
+      <div className="card mt"><header><span className="t">Jobs</span><span className="m">{spec.step}</span></header>
+        <JobsTable jobs={jobs} sel={sel} onPick={setSel} /></div>
+      {sel && <div className="mt"><JobDetail key={sel} name={sel} /></div>}
+      {stage === "prediction" && <PreannotationBrowser />}
+      {stage === "build_pipeline" && <RuleSetsCard />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- all jobs
+export function JobsPage({ name }: { name?: string }) {
+  const { jobs, go } = useApp();
+  const [step, setStep] = useState("all");
+  const shown = useMemo(() => (jobs || []).filter((j: Job) => step === "all" || j.step === step), [jobs, step]);
+  return (
+    <div className="scroll">
+      <div className="head"><h1>All jobs</h1><span className="sub">runs/ · {jobs?.length ?? "…"} jobs</span></div>
+      <div className="card">
+        <header><span className="t">Jobs</span><span className="spacer" /><div style={{ width: 180 }}>
+          <Select value={step} options={["all", "build_pipeline", "prediction", "audit", "train_bert", "flow_run"]} onChange={setStep} /></div></header>
+        <div style={{ maxHeight: name ? 300 : undefined, overflow: "auto" }}><JobsTable jobs={jobs ? shown : null} sel={name} onPick={(n) => go(`#/jobs/${n}`)} /></div>
+      </div>
+      {name && <div className="mt"><JobDetail key={name} name={name} /></div>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- data & models
+export function DataPage() {
+  const { cat, cfg } = useApp();
+  const kinds = cfg?.kinds || [];
+  return (
+    <div className="scroll">
+      <div className="head"><h1>Data &amp; models</h1><span className="sub">config.yaml entries + what is in the app home's models/ and data/</span></div>
+      {kinds.map((k) => {
+        const items = (cat || []).filter((a) => a.kind === k);
+        return (
+          <div className="card mt" key={k}>
+            <header><span className="t" style={{ color: KIND_COLOR[k] }}>{KIND_LABEL[k] || k}</span><span className="m">{items.length}</span></header>
+            {!items.length ? <div className="empty">none</div> :
+              <table><thead><tr><th>name</th><th>from</th><th>found</th><th>detail</th><th>path</th></tr></thead>
+                <tbody>{items.map((a) => (
+                  <tr key={a.id}><td className="mono">{a.ref}</td><td>{a.source === "app" ? "app output" : "config.yaml"}</td>
+                    <td>{a.exists === false ? <span className="r">✗ missing</span> : <span className="g">✓</span>}</td>
+                    <td className="muted">{a.detail}</td><td className="mono muted"><div className="ell" style={{ maxWidth: 520 }} title={a.path || ""}>{a.path || "—"}</div></td></tr>))}
+                </tbody></table>}
+          </div>);
+      })}
+    </div>
+  );
+}

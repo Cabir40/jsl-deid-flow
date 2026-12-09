@@ -1,0 +1,117 @@
+"""Shared by the job scripts: read the job, start Spark, run a helper script with live output."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(APP_DIR))
+from deidflow import config as C  # noqa: E402
+
+VENDOR = APP_DIR / "vendor"
+
+
+def load_job():
+    """-> (job dir, params, cfg) of the job this script runs; also starts the resource monitor"""
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--job", required=True)
+    job = Path(ap.parse_args().job)
+    info = json.loads((job / "job.json").read_text())
+    threading.Thread(target=monitor, args=(job,), daemon=True).start()
+    return job, info["params"], C.load(info["config"])
+
+
+def monitor(job: Path, every: float = 5.0) -> None:
+    """every `every` s, one line in job/resources.csv: the machine's CPU % and RAM, and the job's own CPU (cores) and
+    RAM, summed over this process and everything it started (Spark JVM, Spark's Python workers, model processes)"""
+    import psutil
+    me, ncpu = psutil.Process(), psutil.cpu_count() or 1
+
+    def group_procs():
+        out = {}
+        for p in [me, *me.children(recursive=True)]:
+            try:
+                ct = p.cpu_times()
+                out[p.pid] = (ct.user + ct.system, p.memory_info().rss, p.create_time())
+            except psutil.Error:
+                pass
+        return out
+
+    path = job / "resources.csv"
+    new = not path.exists()
+    with open(path, "a", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["t", "cpu_pct", "ram_used_gb", "ram_total_gb", "job_cores", "job_cpu_pct", "job_ram_gb", "job_procs"])
+        t0 = t_prev = time.time()
+        last = {pid: v[0] for pid, v in group_procs().items()}
+        psutil.cpu_percent(None)
+        while True:
+            time.sleep(every)
+            now, procs = time.time(), group_procs()
+            used = sum(c - last.get(pid, 0 if created > t_prev else c) for pid, (c, _, created) in procs.items())
+            cores = max(0.0, used / (now - t_prev))
+            vm = psutil.virtual_memory()
+            w.writerow([round(now - t0), psutil.cpu_percent(None), round((vm.total - vm.available) / 2**30, 2),
+                        round(vm.total / 2**30, 1), round(cores, 2), round(100 * cores / ncpu, 1),
+                        round(sum(r for _, r, _ in procs.values()) / 2**30, 2), len(procs)])
+            f.flush()
+            last, t_prev = {pid: v[0] for pid, v in procs.items()}, now
+
+
+def start_spark(cfg: dict):
+    """Spark NLP for Healthcare session. Licence from cfg["license"] (never printed)."""
+    if not Path(cfg["license"]).exists():
+        raise SystemExit(f"no Spark NLP for Healthcare licence at {cfg['license']}: upload it on the Config page")
+    keys = json.loads(Path(cfg["license"]).read_text())
+    if not keys.get("SECRET") or not keys.get("SPARK_NLP_LICENSE"):
+        raise SystemExit(f"the licence file {cfg['license']} has no values yet: paste your licence's values into it, "
+                         "or upload the licence JSON on the Config page")
+    os.environ.update({k: str(v) for k, v in keys.items() if v})
+    os.environ.setdefault("PYSPARK_PYTHON", sys.executable)   # Spark's Python workers (ModernBERT stages) use this env
+    os.environ["OMP_NUM_THREADS"] = str(C.threads(cfg, "spark_python_workers") or 1)   # torch threads per Spark Python worker
+    os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+    import fcntl
+    import sparknlp_jsl
+    params = C.spark_params(cfg)
+    # one Spark start at a time: the first start on a machine downloads Spark NLP's jars into the shared Ivy cache, and
+    # two jobs doing that at once corrupt it (the JVM then exits); later starts only wait a few seconds
+    lock_path = C.HOME / "cache" / "spark_start.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            spark = sparknlp_jsl.start(keys["SECRET"], params=dict(params))
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    spark.sparkContext.setLogLevel("ERROR")
+    sc, conf = spark.sparkContext, spark.sparkContext.getConf()
+    print(f"Spark started | master {sc.master} ({sc.defaultParallelism} tasks at once) | driver memory "
+          f"{conf.get('spark.driver.memory')} | ONNX threads {conf.get('spark.jsl.settings.onnx.intraOpNumThreads')} | "
+          f"torch threads per Python worker {os.environ['OMP_NUM_THREADS']}", flush=True)
+    extra = {k: v for k, v in params.items() if k not in ("spark.driver.memory", "spark.master",
+                                                           "spark.jsl.settings.onnx.intraOpNumThreads")}
+    if extra:
+        print("Spark params from config:", ", ".join(f"{k}={conf.get(k)}" for k in extra), flush=True)
+    return spark
+
+
+def run(cmd: list) -> None:
+    """run a helper script, its output goes to this job's log"""
+    p = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in p.stdout:
+        if "Warning" not in line:
+            print(line.rstrip(), flush=True)
+    if p.wait():
+        raise RuntimeError(f"{Path(str(cmd[1])).name} failed (exit {p.returncode})")
+
+
+def save_json(path: Path, obj) -> None:
+    path.write_text(json.dumps(obj, indent=1, default=str))

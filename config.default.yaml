@@ -1,0 +1,61 @@
+# DEID Flow app settings for a new machine. Written to the app home (DEIDFLOW_HOME; /data in Docker) on the first
+# start; edit it there. Models and data live in the app home's models/ and data/ folders (see models/README.md and
+# data/README.md): the app writes there, imports land there (Data & models -> + Add / Downloads), and folders you copy
+# in by hand are listed too. Entries below are for files elsewhere on the machine.
+#
+# Paths: relative = relative to the app home. ${DEIDFLOW_HOME} works in any value.
+
+work_dir: .                     # base folder of relative paths in data: / models: below
+models_dir: models              # base_pipelines/ pipelines/ bert/ ner/ rule_based/ decision/
+data_dir: data                  # notes/ conll/ preannotation/
+runs_dir: runs                  # one folder per job: job.json, log.txt, resources.csv
+python: ""                      # "" = the app's own Python (the Docker image's)
+license: secrets/license.json   # Spark NLP for Healthcare licence JSON: upload it on the Config page
+
+spark:                          # every Spark job (pre-annotation, teacher, CoNLL masking in audits)
+  driver_memory: 12G            # keep below the machine's RAM (the Python workers need RAM too)
+  # master: local[*]            # Spark tasks at once: local[*] = one per CPU
+  repartition: auto             # Spark partitions per pre-annotation batch; auto = 2 x CPUs
+  params:
+    spark.jsl.settings.pretrained.cache_folder: ${DEIDFLOW_HOME}/models/base_pipelines   # JSL pipelines download here once
+    spark.jars.ivy: ${DEIDFLOW_HOME}/cache/ivy2                                     # Spark NLP jars from Maven
+
+threads:                        # CPU threads (auto / 0 = the default named on each line)
+  onnx: auto                    # zero-shot NER (ONNX) threads per call; auto = half the CPUs
+  spark_python_workers: 1       # torch threads per Spark Python worker (ModernBERT stage): keep 1
+  audit: 0                      # torch threads per guard-model process; 0 = min(8, CPUs)
+  audit_workers: 0              # guard-model processes; 0 = from CPUs and free RAM
+  train: 0                      # torch threads for ModernBERT training; 0 = every vCPU
+
+data:                           # entries here are added to the library's; the library is the usual way
+  notes: {}
+  split:                        # train / test split of a notes file
+    test_size: 0.25
+    # stratify: patient_id    # a column of the notes file (e.g. a patient id) to keep a patient's notes together
+    random_state: 42
+  conll: {}
+  preannotation: {}
+
+models:
+  base_pipelines:               # JSL pretrained de-id pipelines (downloaded with the licence on first use)
+    large_v2: clinical_deidentification_docwise_benchmark_large_v2
+    optimized_v2: clinical_deidentification_docwise_benchmark_optimized_v2
+  pipelines: {}
+  bert: {}
+  guard: ""                     # "" = the newest guard model in the library
+
+defaults:                       # starting values of the forms
+  preannotation:
+    batch_size: 128
+    sample_n: 20                # 0 = every note
+  audit:
+    size: 1200
+    overlap: 200
+    threshold: 0.5
+    sample_n: 100
+  train_bert:
+    epochs: 3
+    lr: 2.0e-5
+    batch: 16
+    max_len: 512
+    seed: 13

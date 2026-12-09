@@ -1,0 +1,21 @@
+# Hospital / lab / clinic names: 1-4 capitalized words that end in a facility word (kept in the chunk: "Lakeside General
+# Hospital", "ACME MOLECULAR LABS", "RIVERSIDE HOSPITAL OF SPRINGFIELD", slash chains "A HOSPITAL/B HOSPITAL"), or that come
+# right before "Emergency Room" / "Emergency Department" (not in the chunk: "[Lakeside General] Emergency Room").
+# Measured on small samples: 93% of matches are HOSPITAL on a 32-note gold set; most other matches are lab names the
+# labels missed ("X MOLECULAR LABORATORIES"); before-Emergency-Room 100% on 500 silver notes.
+# Words never taken as part of a name are in STOPW (prepositions, "Recent Labs", departments, units, ...): edit there.
+label: HOSPITAL
+type: regex
+description: names ending in Hospital, Medical Center, Clinic, Labs, Laboratories, Institute (+ "of X", A/B chains), or before Emergency Room
+parts:
+  CAPTOK: '[A-Z][A-Za-z''&.\-]{1,30}'
+  STOPW: '(?i:at|by|the|to|in|from|and|or|of|for|with|was|were|is|are|be|been|has|had|have|performed|interpreted|seen|admitted|transferred|presented|discharged|sent|taken|called|patient|pt|via|per|on|into|our|his|her|their|this|that|a|an|outside|local|nearest|same|other|another|area|previous|prior|referring|transferring|receiving|current|new|recent|pending|morning|admission|repeat|baseline|routine|stat|initial|follow|fasting|blood|urine|outpatient|inpatient|ordered|abnormal|normal|final|preliminary|pertinent|all|no|see|review|reviewed|labs?|laboratory|hospital|clinic|cardiology|oncology|neurology|urology|surgery|surgical|orthopedic|orthopaedic|pediatric|pain|wound|diabetes|primary|care|family|internal|medicine|dermatology|gi|ent|ob|gyn|radiology|pathology|emergency|room|department|dept|er|ed|icu|nicu|picu|ccu|pacu|or|unit|floor|ward|bed|home|nursing|rehab|rehabilitation|physical|therapy|occupational|speech|mental|behavioral|health|imaging|xr|ct|mri|us|ekg|ecg|echo|snomed|dr|mr|mrs|ms|md|rn|do|np|pa)'
+  STOP: '(?!<<STOPW>>\b)'
+  # the name words (same line only)
+  WORDS: '(?<![A-Za-z])<<STOP>><<CAPTOK>>(?:[ \t]{1,2}<<STOP>><<CAPTOK>>){0,3}'
+  KEYWORD: '(?i:hospitals?|(?:medical|health|cancer|surgery|surgical|rehabilitation|imaging|heart|trauma|wellness|children''s|childrens)\scent(?:er|re)|health\ssystem|healthcare|clinics?|labs?|laboratories|laboratory|institute)(?![A-Za-z])'
+  OF_PLACE: '(?:[ \t](?i:of)[ \t]<<STOP>><<CAPTOK>>(?:[ \t]<<STOP>><<CAPTOK>>)?)?'
+  ONE: '<<WORDS>>[ \t]{1,2}<<KEYWORD>><<OF_PLACE>>'
+rules:
+  facility_keyword: '<<ONE>>(?:\s?/\s?<<ONE>>){0,4}'
+  before_emergency_room: '<<WORDS>>(?=[ \t]{1,2}(?i:emergency\s(?:room|department))\b)'

@@ -1,0 +1,152 @@
+// Typed client for the FastAPI backend (server/main.py)
+
+export type JobStatus = "running" | "done" | "failed" | "stopped";
+export interface Progress { done: number; total: number; pct: number; text: string }
+export interface Res { t: number; cpu_pct: number; ram_used_gb: number; ram_total_gb: number; job_cores: number; job_cpu_pct: number; job_ram_gb: number; job_procs: number }
+export interface Job {
+  name: string; step: string; label: string; params: any; status: JobStatus; started: number | null; duration: number;
+  progress: Progress | null; result: string | null; error: string | null; flow?: { flow: string; node: string } | null;
+  metrics?: { loss: [number, number][]; eval_f1: [number, number][]; total_steps: number | null } | null;
+  log?: string; resources?: Res[]; example?: any; audit?: any[];
+}
+export interface Artifact { id: string; kind: string; ref: string; source: "config" | "app"; origin: "config" | "library" | "app"; path: string | null; exists: boolean | null; detail: string; size?: number | null; from?: string | null }
+export interface InputSpec { key: string; kinds: string[]; min: number; max: number; role: string | null }
+export interface StageSpec { label: string; step: string; icon: string; out: string | null; inputs: InputSpec[] }
+export interface Config {
+  path: string; work_dir: string; models_dir: string; data_dir: string; runs_dir: string; python: string;
+  check: { group: string; name: string; value: string; exists: boolean | null }[]; ok: number; total: number;
+  defaults: any; split: any; threads: Record<string, any>; onnx_threads: string; repartition: number; spark: Record<string, string>;
+  cpus: number; raw: string; stages: Record<string, StageSpec>; coming: Record<string, string>; kinds: string[];
+  home: string; license: LicenseStatus;
+}
+export interface LicenseStatus { path: string; present: boolean; managed: boolean; jsl_version?: string; public_version?: string; ok?: boolean; aws?: boolean; error?: string }
+export interface Settings { home: string; license: LicenseStatus; aws: { present: boolean; key: string | null; region: string | null; session: boolean }; hf: { present: boolean } }
+export interface LibItem { kind: string; name: string; path?: string; ref?: string; size?: number; source: any; added: string; note?: string; exists: boolean; abs_path: string | null; relinked?: any }
+export interface ConfigState { path: string; raw: string; mtime: number; values: any; backups: { name: string; time: number; size: number }[] }
+export interface EvalScore { label: string; support: number; found: number | null; R: number | null; P: number | null; F1: number | null;
+  F1_exact: number | null; n_pred: number; leaked_chunks: number; leaked_tokens: number; leaked_chars: number }
+export interface EvalDataset { k: number; name: string; kind: string; path: string; output?: string; notes: number; text_rebuilt: boolean; seconds: number;
+  gold_chunks: number; pred_chunks: number; raw_gold: Record<string, number>; raw_pred: Record<string, number>; scores: EvalScore[];
+  errors: Record<string, number>; stem: string }
+export interface EvalReport { pipeline?: { kind: string; name: string }; chunk_col?: string; label_map?: Record<string, string>; ignore?: string[];
+  datasets: EvalDataset[]; pending?: boolean }
+export interface EvalError { status: string; doc_id: string; start: number; end: number; label: string; raw_label: string; text: string;
+  source: string; other: string; left: string; right: string }
+export interface TrainingReport {
+  output: string; dir: string; evals: { step: number; epoch: number | null; loss: number | null; p: number | null; r: number | null; f1: number | null }[];
+  loss: [number, number][]; train: { runtime_s?: number; train_loss?: number; steps?: number }; meta: any;
+  report: { label: string; support: string; found: string; r: string; p: string; f1: string }[]; eval_files: string[];
+  model: { path: string; ready: boolean; size_mb: number; entities: string[]; new_labels: string[] };
+  label_map: { map: Record<string, string>; files: { role: string; file: string; tags_changed: number; labels: Record<string, number> }[];
+    model?: { labels_before: number; labels_after: number; merged: Record<string, string[]>; renamed: Record<string, string>; dropped: string[] } | null } | null;
+}
+export interface Library { home: string; kinds: Record<string, { label: string; hint: string }>; items: LibItem[] }
+export interface System { host: string; cpus: number; cpu_pct: number; ram_used_gb: number; ram_total_gb: number; hist: [number, number, number][]; time: number }
+export interface FlowNode { id: string; x: number; y: number; type: "data" | "stage"; kind?: string; source?: "config" | "app"; ref?: string; stage?: string; name?: string; params?: Record<string, any>; label_map?: Record<string, string> }
+export interface FlowEdge { from: string; to: string; role?: string }
+export interface Derived {
+  status?: string; job?: string; progress?: Progress | null; result?: string | null; error?: string | null; duration?: number; runs?: number;
+  missing?: string[]; exists?: boolean; path?: string | null; detail?: string; state?: string;
+}
+export interface PlanItem { node: string; name: string; status: string; action: string }
+export interface FlowView { flow: { name: string; nodes: FlowNode[]; edges: FlowEdge[]; saved: number }; derived: Record<string, Derived>; plan: PlanItem[]; runner: string | null }
+export interface FlowSummary { name: string; stages: number; saved: number }
+
+// rule sets: Build Pipeline's rule stages (server/rules.py)
+export interface RuleSetInfo { name: string; label: string; type: string; description: string; size: number; unit?: string; source: string; error: string | null }
+export interface RuleSet extends RuleSetInfo { yaml: string; builtin: boolean }
+
+// the data viewer (server/dataview.py)
+export interface ViewRow { i: number; doc_id: string; length?: number; tokens?: number; preview?: string; chunks?: number; labels?: Record<string, number> }
+export interface ViewList { kind: string; path: string; total: number; shown: number; columns: string[]; labels: Record<string, number>; rows: ViewRow[] }
+export interface ViewSpan { start: number; end: number; label: string; text: string; conf?: string | null; source?: string | null }
+export interface ViewDoc { i: number; doc_id: string; kind: string; text: string; length: number; spans: ViewSpan[]; fields: Record<string, string | null>;
+  masked: string | null; text_rebuilt: boolean; labels: Record<string, number> }
+
+async function req<T>(url: string, opts?: RequestInit): Promise<T> {
+  const r = await fetch(url, opts);
+  if (!r.ok) {
+    let msg = `${r.status} ${r.statusText}`;
+    try { const j = await r.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch { /* not json */ }
+    throw new Error(msg);
+  }
+  const ct = r.headers.get("content-type") || "";
+  return (ct.includes("json") ? r.json() : r.text()) as Promise<T>;
+}
+const send = (method: string, body?: any): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+const e = encodeURIComponent;
+
+export const api = {
+  system: () => req<System>("/api/system"),
+  config: () => req<Config>("/api/config"),
+  catalog: () => req<Artifact[]>("/api/catalog"),
+  jobs: (step?: string) => req<Job[]>("/api/jobs" + (step ? `?step=${e(step)}` : "")),
+  job: (name: string, lines = 200) => req<Job>(`/api/jobs/${e(name)}?lines=${lines}`),
+  stop: (name: string) => req<Job>(`/api/jobs/${e(name)}/stop`, send("POST")),
+  startStage: (stage: string, body: { inputs: Record<string, string[]>; params: any; label?: string }) => req<Job>(`/api/stages/${e(stage)}/start`, send("POST", body)),
+  auditWindows: (job: string, ds: string, offset = 0, limit = 200) =>
+    req<{ total: number; docs?: number; rows: { i: number; doc_id: string; p_leak: number; start: number; end: number; window: string }[] }>(`/api/jobs/${e(job)}/audit/${e(ds)}/windows?offset=${offset}&limit=${limit}`),
+  preannotation: (name: string, offset = 0, limit = 100) =>
+    req<{ batches: number; notes: number; rows: { doc_id: string; batch: number; length: number; chunks: number | null; masked: string }[] }>(`/api/preannotation/${e(name)}?offset=${offset}&limit=${limit}`),
+  preDoc: (name: string, doc: string) => req<{ doc_id: string; masked: string; chunks: { begin: number; end: number; chunk: string; entity: string; confidence: string }[] }>(`/api/preannotation/${e(name)}/doc/${e(doc)}`),
+  flows: () => req<FlowSummary[]>("/api/flows"),
+  flow: (name: string) => req<FlowView>(`/api/flows/${e(name)}`),
+  flowStatus: (name: string) => req<Pick<FlowView, "derived" | "plan" | "runner">>(`/api/flows/${e(name)}/status`),
+  saveFlow: (name: string, body: { nodes: FlowNode[]; edges: FlowEdge[] }) => req<FlowView>(`/api/flows/${e(name)}`, send("PUT", body)),
+  createFlow: (name: string, template: boolean) => req<FlowView>("/api/flows", send("POST", { name, template })),
+  flowYaml: (name: string) => req<string>(`/api/flows/${e(name)}/yaml`),
+  runNode: (name: string, nid: string) => req<Job>(`/api/flows/${e(name)}/nodes/${e(nid)}/run`, send("POST")),
+  runFlow: (name: string) => req<Job>(`/api/flows/${e(name)}/run`, send("POST")),
+  library: () => req<Library>("/api/library"),
+  downloads: () => req<{ items: { name: string; kind: string; source: any; description: string; relink_bert?: string | null; added: boolean; error: string | null }[]; file: string; error?: string }>("/api/downloads"),
+  libImport: (body: { kind: string; name: string; source: any; relink_bert?: string | null }) => req<any>("/api/library/import", send("POST", body)),
+  libRemove: (kind: string, name: string) => req<any>(`/api/library/${e(kind)}/${e(name)}`, send("DELETE")),
+  pipelineBert: (name: string) => req<{ pipeline: string; stages: { stage: string; model_dir?: string; utils_dir?: string; ok?: boolean; error?: string }[] }>(`/api/library/pipeline/${e(name)}/bert`),
+  relink: (name: string, bert: string) => req<any>(`/api/library/pipeline/${e(name)}/relink`, send("POST", { bert })),
+  codes: (job: string) => req<{ summary: any; total: number; rows: { doc_id: string; start: string; end: string; label: string; surface: string; context: string }[] }>(`/api/jobs/${e(job)}/codes`),
+  training: (job: string) => req<TrainingReport>(`/api/jobs/${e(job)}/training`),
+  conllNotes: (job: string, offset = 0, limit = 200, codesOnly = false) =>
+    req<{ path: string; size: number; notes: number; shown: number; list: { doc_id: string; tokens: number; entities: number }[] }>(`/api/jobs/${e(job)}/conll?offset=${offset}&limit=${limit}&codes_only=${codesOnly}`),
+  conllNote: (job: string, doc: string) => req<{ doc_id: string; sentences: [string, string][][] }>(`/api/jobs/${e(job)}/conll?doc=${e(doc)}`),
+  conllFileUrl: (job: string) => `/api/jobs/${e(job)}/conll/file`,
+  rules: () => req<{ rules: RuleSetInfo[]; templates: Record<string, string>; home: string }>("/api/rules"),
+  ruleGet: (name: string) => req<RuleSet>(`/api/rules/${e(name)}`),
+  rulePut: (name: string, yaml: string) => req<RuleSet>(`/api/rules/${e(name)}`, send("PUT", { yaml })),
+  ruleDelete: (name: string) => req<{ deleted: boolean }>(`/api/rules/${e(name)}`, { method: "DELETE" }),
+  ruleTest: (yaml: string, text: string, name = "") => req<{ spans: ViewSpan[]; note: string | null }>("/api/rules/test", send("POST", { yaml, text, name })),
+  view: (kind: string, ref: string, source: string, f: { offset?: number; q?: string; label?: string }) =>
+    req<ViewList>(`/api/view?kind=${e(kind)}&ref=${e(ref)}&source=${e(source)}&offset=${f.offset || 0}&q=${e(f.q || "")}&label=${e(f.label || "")}`),
+  viewDoc: (kind: string, ref: string, source: string, i: number) => req<ViewDoc>(`/api/view/doc?kind=${e(kind)}&ref=${e(ref)}&source=${e(source)}&i=${i}`),
+  info: (kind: string, ref: string, source: string) => req<{ kind: string; path: string | null; facts: [string, string][]; table: { title: string; columns: string[]; rows: any[][] } | null }>(`/api/info?kind=${e(kind)}&ref=${e(ref)}&source=${e(source)}`),
+  labels: (ref: string, source: string, kind = "conll") => req<{ notes: number; tokens: number; labels: Record<string, number> }>(`/api/labels?ref=${e(ref)}&source=${e(source)}&kind=${e(kind)}`),
+  pipelineLabels: (ref: string, source: string, kind: string) => req<{ ref: string; labels: string[]; seen: Record<string, number>; static: string[]; rules: number; note: string }>(`/api/pipeline-labels?ref=${e(ref)}&source=${e(source)}&kind=${e(kind)}`),
+  evalReport: (job: string) => req<EvalReport>(`/api/jobs/${e(job)}/eval`),
+  evalErrors: (job: string, k: number, f: { status?: string; label?: string; q?: string; offset?: number; limit?: number }) =>
+    req<{ total: number; counts: { status: Record<string, number>; label: Record<string, number> }; rows: EvalError[] }>(
+      `/api/jobs/${e(job)}/eval/${k}/errors?status=${e(f.status || "")}&label=${e(f.label || "")}&q=${e(f.q || "")}&offset=${f.offset || 0}&limit=${f.limit || 200}`),
+  evalErrorsCsvUrl: (job: string, k: number) => `/api/jobs/${e(job)}/eval/${k}/errors.csv`,
+  modelLabels: (ref: string, source: string) => req<{ ref: string; labels: string[] }>(`/api/model-labels?ref=${e(ref)}&source=${e(source)}`),
+  writeMapped: (body: { ref: string; source: string; label_map: Record<string, string>; output: string }) => req<{ tags_changed: number; path: string }>("/api/labels/write", send("POST", body)),
+  configEdit: () => req<ConfigState>("/api/config/edit"),
+  configApply: (changes: any[], mtime: number) => req<ConfigState>("/api/config/edit", send("PUT", { changes, mtime })),
+  configRaw: (text: string, mtime: number) => req<ConfigState>("/api/config/raw", send("PUT", { text, mtime })),
+  configRestore: (name: string) => req<ConfigState>("/api/config/restore", send("POST", { name })),
+  checkPaths: (paths: string[]) => req<{ path: string; resolved: string | null; exists: boolean }[]>("/api/config/check-paths", send("POST", { paths })),
+  settings: () => req<Settings>("/api/settings"),
+  putLicense: (lic: any) => req<any>("/api/settings/license", send("PUT", lic)),
+  putAws: (body: any) => req<Settings>("/api/settings/aws", send("PUT", body)),
+  putHf: (token: string) => req<Settings>("/api/settings/hf", send("PUT", { token })),
+  dropSecret: (which: "aws" | "hf") => req<Settings>(`/api/settings/${which}`, send("DELETE")),
+};
+
+/** one file as the raw request body (streams to disk on the server), with upload progress */
+export function uploadFile(token: string, path: string, file: Blob, onProgress: (sent: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("PUT", `/api/library/upload/${e(token)}?path=${e(path)}`);
+    x.upload.onprogress = (ev) => onProgress(ev.loaded);
+    x.onload = () => (x.status < 300 ? resolve() : reject(new Error(`${path}: ${x.status} ${x.responseText.slice(0, 200)}`)));
+    x.onerror = () => reject(new Error(`${path}: upload failed (network)`));
+    x.send(file);
+  });
+}

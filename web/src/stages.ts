@@ -1,0 +1,152 @@
+import type { Config, FlowEdge, FlowNode } from "./api";
+
+export interface Field { key: string; label: string; type: "text" | "int" | "float" | "select"; options?: string[]; help?: string; def: (c: Config) => any;
+  show?: (params: Record<string, any>) => boolean;                        // only shown when this is true
+  optionLabels?: Record<string, string>; helpFn?: (params: Record<string, any>) => string }
+/** a select field's options as {value, label}; an older value not in the list stays selectable */
+export function selectOptions(f: Field, value: any) {
+  const o = (f.options || []).map((v) => ({ value: v, label: f.optionLabels?.[v] || v }));
+  if (value && !(f.options || []).includes(value)) o.push({ value: String(value), label: `${value} (older)` });
+  return o;
+}
+export const fieldHelp = (f: Field, params: Record<string, any>) => (f.helpFn ? f.helpFn(params || {}) : f.help);
+export const shown = (f: Field, params: Record<string, any>) => !f.show || f.show(params || {});
+
+const D = (c: Config, sec: string) => (c.defaults && c.defaults[sec]) || {};
+
+// the parameters of each stage type (inputs come from the flow's connections, or the pickers on a stage page)
+export const FIELDS: Record<string, Field[]> = {
+  build_pipeline: [
+    { key: "mode", label: "with a ModernBERT model", type: "select", options: ["replace", "keep_zero_shot"],
+      help: "replace: the base's NER block → ModernBERT (04.3 / 04.5) · keep_zero_shot: ModernBERT + the base's zero-shot NER (02.3)", def: () => "replace" },
+    { key: "min_conf", label: "ModernBERT min confidence", type: "float", help: "drop ModernBERT spans below it; 0 = keep all", def: () => 0 },
+    { key: "output", label: "save as (models/pipelines/…)", type: "text", def: () => "pipeline_new" },
+  ],
+  code_filter: [
+    { key: "dedupe", label: "drop repeated note texts", type: "select", options: ["yes", "no"], help: "pre-annotations: as 03.3.1", def: () => "yes" },
+    { key: "sample_n", label: "notes (0 = all)", type: "int", help: "a random sample: a quick look", def: () => 0 },
+    { key: "output", label: "save as (data/conll/….conll)", type: "text", def: () => "silver_nocodes" },
+  ],
+  prediction: [
+    { key: "mode", label: "mode", type: "select", options: ["predict", "eval"], optionLabels: { predict: "prediction only", eval: "prediction + evaluation" },
+      helpFn: (p) => p.mode === "eval" ? "predictions, then scores against the input's labels (as 04.5): the input needs ground truth, so a CoNLL or a pre-annotation, not notes" : "the pipeline's predictions only; any input: notes, a CoNLL or a pre-annotation",
+      def: () => "predict" },
+    { key: "n_sample", label: "N sample (0 = all notes)", type: "int", def: () => 0,
+      helpFn: (p) => Number(p.n_sample) > 0 ? `a random sample of ${p.n_sample} notes from the input, taken before the split; the same N gives the same notes` : "every note of the input" },
+    { key: "split", label: "split", type: "select", options: ["all", "test_train"], optionLabels: { all: "all", test_train: "test - train" },
+      helpFn: (p) => p.split === "test_train" ? "the notes are split; both parts are pre-annotated, one after the other" : "every note, no split",
+      def: () => "all" },
+    { key: "test_size", label: "test size", type: "float", show: (p) => ["test_train", "test", "train"].includes(p.split),
+      help: "share of the notes in the test part; train = the rest (0.25 → 25% test, 75% train)", def: (c) => c.split?.test_size ?? 0.25 },
+    { key: "repartition", label: "partitions (0 = auto)", type: "int", def: () => 0,
+      helpFn: (p) => Number(p.repartition) > 0 ? `${p.repartition} Spark partitions per batch` : "auto: config.yaml spark.repartition (2 × CPUs)" },
+    { key: "ignore", label: "ignored labels (both sides)", type: "text", show: (p) => p.mode === "eval", def: () => "ICD10_CODE, CPT_CODE, PROBLEM, TEST, TREATMENT, PROFESSION, ORGANIZATION",
+      help: "dropped from the ground truth and the predictions before scoring (04.5 NON_PHI); comma separated, empty = score every label" },
+    { key: "output", label: "save as (data/preannotation/…)", type: "text", def: () => "pred_new",
+      helpFn: (p) => (p.split === "test_train" ? `→ ${p.output || "…"}_test and ${p.output || "…"}_train` : `→ ${p.output || "…"}`)
+        + ` · several datasets: one output each, ${p.output || "…"}_<dataset>${p.split === "test_train" ? "_test / _train" : ""}` },
+  ],
+  audit: [
+    { key: "size", label: "window (chars)", type: "int", def: (c) => D(c, "audit").size ?? 1200 },
+    { key: "overlap", label: "overlap (chars)", type: "int", def: (c) => D(c, "audit").overlap ?? 200 },
+    { key: "threshold", label: "threshold P(leak)", type: "float", def: (c) => D(c, "audit").threshold ?? 0.5 },
+    { key: "sample_n", label: "notes per dataset (0 = all)", type: "int", def: (c) => D(c, "audit").sample_n ?? 0 },
+    { key: "threads", label: "guard threads (0 = auto)", type: "int", def: (c) => Number(c.threads.audit) || 0 },
+    { key: "workers", label: "guard processes (0 = auto)", type: "int", def: (c) => Number(c.threads.audit_workers) || 0 },
+  ],
+  train_bert: [
+    { key: "epochs", label: "epochs", type: "float", def: (c) => D(c, "train_bert").epochs ?? 3 },
+    { key: "lr", label: "learning rate", type: "float", def: (c) => D(c, "train_bert").lr ?? 2e-5 },
+    { key: "batch", label: "batch", type: "int", def: (c) => D(c, "train_bert").batch ?? 16 },
+    { key: "max_len", label: "max length", type: "int", def: (c) => D(c, "train_bert").max_len ?? 512 },
+    { key: "seed", label: "seed", type: "int", def: (c) => D(c, "train_bert").seed ?? 13 },
+    { key: "threads", label: "CPU threads (0 = every vCPU)", type: "int", def: (c) => Number(c.threads.train) || 0 },
+    { key: "output", label: "save as (models/bert/…)", type: "text", def: () => "bert_new_ft" },
+  ],
+};
+
+/** a Prediction stage's output names per dataset (same rule as server/stages.py prediction_outputs): one dataset ->
+ *  <out> (test - train: <out>_test, <out>_train); several -> <out>_<dataset> (+ _test / _train) */
+export function predictionOutputs(out: string, refs: string[], split?: string): string[][] {
+  const bases = refs.length <= 1 ? [out] : refs.map((r) => `${out}_${r}`);
+  return bases.map((b) => (split === "test_train" ? [`${b}_test`, `${b}_train`] : [b]));
+}
+export const PREDICTION_INPUTS = ["notes", "conll", "preannotation"];
+
+export const STAGE_ORDER = ["build_pipeline", "prediction", "code_filter", "audit", "train_bert"];
+export const STAGE_PAGE: Record<string, { title: string; n: string; blurb: string }> = {
+  build_pipeline: { title: "Build Pipeline", n: "1", blurb: "A JSL de-id pipeline (or a saved one) as the base, + optionally a trained ModernBERT model as its NER stage (02.3 / 04.3); saved as a pipeline and tested on an example note." },
+  prediction: { title: "Prediction", n: "2", blurb: "A pipeline labels notes, a CoNLL (its text rebuilt from the tokens) or a pre-annotation, batch by batch. Every finished batch is saved at once; the same output name continues at the first missing batch. Mode prediction + evaluation also scores the predictions against a CoNLL's or pre-annotation's labels (as 04.5): found, recall, precision, F1 and leaked chunks per label, with every miss and false positive in its text. The label map is in the flow." },
+  code_filter: { title: "Code filter", n: "3", blurb: "Label audit (03.3.1 + code_filter.py): ID-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to O. Writes a cleaned CoNLL (gold format) for training, and codes_removed.csv." },
+  audit: { title: "PHI leak check", n: "4", blurb: "Windowed PHI leak check with the guard (DM) model: masked text is cut into overlapping windows, each one is scored, and a note is flagged when any window has P(leak) ≥ the threshold." },
+  train_bert: { title: "Training", n: "5", blurb: "Fine-tune a ModernBERT PHI NER model with vendor/finetune_phi.py on CoNLL files (config, library, or cleaned by the app)." },
+};
+
+export function defaults(stage: string, c: Config | null): Record<string, any> {
+  const out: Record<string, any> = {};
+  if (!c) return out;
+  for (const f of FIELDS[stage] || []) out[f.key] = f.def(c);
+  return out;
+}
+
+export const KIND_LABEL: Record<string, string> = {
+  notes: "notes", conll: "CoNLL", preannotation: "pre-annotation", pipeline: "pipeline", base_pipeline: "JSL pipeline", bert: "ModernBERT", guard: "guard model",
+};
+export const KIND_COLOR: Record<string, string> = {
+  notes: "var(--blue)", preannotation: "var(--blue)", conll: "var(--orange)", pipeline: "var(--teal)", base_pipeline: "var(--teal)", bert: "var(--teal)", guard: "var(--violet)",
+};
+export const KIND_BG: Record<string, string> = {
+  notes: "#14283d", preannotation: "#14283d", conll: "#36210f", pipeline: "#0f2f2b", base_pipeline: "#0f2f2b", bert: "#0f2f2b", guard: "#251d3d",
+};
+export const KIND_IC: Record<string, string> = { notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", bert: "BRT", guard: "GRD" };
+/** kinds a stage can make (data nodes of these kinds get an input handle) */
+export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll"]);
+
+/** what a stage still needs, from the flow's edges (same rule as server/stages.py `missing`) */
+export function missingInputs(c: Config | null, stage: string, nodeId: string, nodes: Record<string, FlowNode>, edges: FlowEdge[]): string[] {
+  if (!c) return [];
+  const spec = c.stages[stage];
+  if (!spec) return [`'${c.coming[stage] || stage}' can't run yet (next version)`];
+  const counts: Record<string, number> = {};
+  for (const e of edges) {
+    if (e.to !== nodeId) continue;
+    const src = nodes[e.from];
+    if (!src || src.type !== "data") continue;
+    const inp = spec.inputs.find((i) => i.kinds.includes(src.kind!) && (i.role == null || (e.role || "train") === i.role));
+    if (inp) counts[inp.key] = (counts[inp.key] || 0) + 1;
+  }
+  const out: string[] = [];
+  if (stage === "prediction") {
+    const data = edges.filter((e) => e.to === nodeId && nodes[e.from]?.type === "data" && PREDICTION_INPUTS.includes(nodes[e.from]?.kind || "")).map((e) => nodes[e.from]);
+    if (nodes[nodeId]?.params?.mode === "eval" && data.some((d) => d.kind === "notes"))
+      out.push("evaluation needs ground truth: notes have none, connect a CoNLL or a pre-annotation (or switch to prediction only)");
+    const refs = data.map((d) => d.ref || ""), dup = [...new Set(refs.filter((r, i) => r && refs.indexOf(r) !== i))];
+    if (dup.length) out.push(`two inputs are called ${dup.join(", ")}: their outputs would get the same name`);
+  }
+  for (const i of spec.inputs) {
+    const n = counts[i.key] || 0, what = i.kinds.map((k) => KIND_LABEL[k] || k).join(" / ");
+    if (n < i.min) out.push(`${i.key}: needs ${i.min === 1 ? "a" : i.min} ${what}${i.max > 1 ? " (or more)" : ""}`);
+    if (n > i.max) out.push(`${i.key}: only ${i.max} ${what} allowed, ${n} connected`);
+  }
+  return out;
+}
+
+/** can `src` feed `dst`? -> null if yes, else the reason */
+export function connectionProblem(c: Config | null, src?: FlowNode, dst?: FlowNode, hasProducer?: boolean): string | null {
+  if (!c || !src || !dst) return "unknown node";
+  if (src.id === dst.id) return "a node can't connect to itself";
+  if (src.type === "data" && dst.type === "stage") {
+    const spec = c.stages[dst.stage!];
+    if (!spec) return `${c.coming[dst.stage!] || dst.stage} is not built yet`;
+    const kinds = new Set(spec.inputs.flatMap((i) => i.kinds));
+    return kinds.has(src.kind!) ? null : `${spec.label} doesn't take ${KIND_LABEL[src.kind!] || src.kind} (takes ${[...kinds].map((k) => KIND_LABEL[k]).join(", ")})`;
+  }
+  if (src.type === "stage" && dst.type === "data") {
+    const spec = c.stages[src.stage!];
+    if (!spec || !spec.out) return `${spec?.label || src.stage} makes no output file`;
+    if (spec.out !== dst.kind) return `${spec.label} makes a ${KIND_LABEL[spec.out]}, not a ${KIND_LABEL[dst.kind!]}`;
+    if (hasProducer) return `${dst.ref} is already made by another stage`;
+    return null;
+  }
+  return src.type === "stage" ? "connect a stage to its output, then the output to the next stage" : "connect data to a stage";
+}

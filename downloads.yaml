@@ -1,0 +1,30 @@
+# One-click imports, shown on Data & models -> Downloads. List here models and data that may be shared publicly:
+# a Hugging Face repo, a URL (zip / tar.gz archives unpack), an s3:// prefix, or a JSL pretrained pipeline name.
+# Never put a licence key, credentials or patient data here (this file is in the public repo).
+#
+#   kind:   notes | conll | preannotation | pipeline | base_pipeline | bert | guard
+#   source: {type: hf, repo: org/name}                       Hugging Face (a token for private repos: Config page)
+#           {type: url, urls: [https://.../model.tar.gz]}    one or more files; archives unpack
+#           {type: s3, uri: s3://bucket/prefix}               AWS keys: Config page
+#           {type: jsl, ref: <JSL pretrained pipeline name>}  base_pipeline only; downloads with your JSL licence
+#   relink_bert: <bert name>   pipelines with a ModernBERT stage: the library model that stage should use
+downloads:
+  - name: modernbert_bio_base
+    kind: bert
+    source: {type: hf, repo: almanach/ModernBERT-bio-base}
+    description: ModernBERT-bio base model (Apache-2.0) to fine-tune a PHI NER model on your CoNLL files (Train ModernBERT)
+
+  # Examples: uncomment and point them at your own shared files.
+  # - name: my_phi_ner
+  #   kind: bert
+  #   source: {type: url, urls: ["https://example.org/models/my_phi_ner.tar.gz"]}
+  #   description: a fine-tuned ModernBERT PHI NER model
+  # - name: my_deid_pipeline
+  #   kind: pipeline
+  #   source: {type: url, urls: ["https://example.org/pipelines/my_deid_pipeline.zip"]}
+  #   relink_bert: my_phi_ner
+  #   description: a saved de-id pipeline whose ModernBERT stage uses my_phi_ner
+  # - name: sample_gold
+  #   kind: conll
+  #   source: {type: url, urls: ["https://example.org/data/sample_gold.conll"]}
+  #   description: a small synthetic gold CoNLL to try the flow

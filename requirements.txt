@@ -1,0 +1,12 @@
+# Spark NLP for Healthcare (spark-nlp, spark-nlp-jsl) is installed with the JSL licence, not from here
+fastapi>=0.110
+uvicorn>=0.29
+psutil
+pyyaml
+ruamel.yaml
+pandas
+pyarrow
+scikit-learn
+torch
+transformers
+safetensors

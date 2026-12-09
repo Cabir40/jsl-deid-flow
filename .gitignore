@@ -1,0 +1,59 @@
+# This repository is public: never commit data, models, results, credentials or local settings.
+# Everything the app makes or imports lives in the app home (this folder, or DEIDFLOW_HOME / /data in Docker).
+
+# local settings and secrets
+config.yaml
+config_backups/
+library.yaml
+secrets/
+keys/
+*.key
+*.pem
+*.env
+.env*
+*license*.json
+*licence*.json
+spark_nlp_for_healthcare*.json
+!/license.example.json
+aws*.json
+hf_token*
+
+# data, models and results: the models/ and data/ folders keep only their READMEs and the rule sets' rules.yaml
+models/**
+!models/**/
+!models/**/README.md
+!models/rule_based/*/rules.yaml
+data/**
+!data/**/
+!data/**/README.md
+library/
+outputs/
+runs/
+flows/
+cache/
+*.parquet
+*.conll
+*.csv
+*.tsv
+*.jsonl
+*.xlsx
+*.safetensors
+*.bin
+*.pt
+*.onnx
+*.zip
+*.tar
+*.tar.gz
+*.log
+
+# python / tools
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+.vscode/
+.idea/
+
+# web app (built by run.sh / bun run build)
+web/node_modules/
+web/dist/

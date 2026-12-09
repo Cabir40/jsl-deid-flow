@@ -1,0 +1,29 @@
+# Names after cue words (Dr / Mr, "... by:", Author:, Patient:, Owner: / Modifier:) or before a credential (RN, MD, APRN ...).
+# Measured on de-identification data: 95-100% of matches are names (silver labels); on a 32-note gold set 96%
+# (145 of 151), covering 66% of its names. Each rule matches only the name: the cue is in a lookbehind and the
+# credential in a lookahead. Edit the cue lists in parts (VERBS, STAFF_FIELDS, ...); keep lookbehinds bounded.
+label: NAME
+type: regex
+description: names after cue words (Dr, Mr, read/signed/witnessed by, Author:, Recorder:, Patient:) or before RN / MD / APRN
+parts:
+  TOK: '[A-Z][a-zA-Z''\-]{1,30}'
+  INI: '[A-Z]\.?(?![a-zA-Z])'
+  CRED: '(?:MD|M\.D\.|DO|D\.O\.|RN|APRN|ARNP|CRNA|PA-C|PA|NP|FNP|LPN|CNA|PharmD|RPh|PhD|DPM|CNM|LCSW)'
+  # words that are never a name token here (credentials, honorifics, common words, departments, modalities)
+  STOPW: '(?i:dr|mr|mrs|ms|doctor|will|was|is|be|has|had|have|in|at|on|to|for|and|or|the|of|with|from|patient|pt|nurse|staff|team|unit|service|department|radiology|pharmacy|lab|laboratory|hospital|clinic|today|yesterday|tomorrow|ct|mri|mra|xr|us|ekg|ecg|eeg|er|ed|icu|pacu|ir|gi|iv|po|yes|no|none|unknown|other|self|family|mother|father|son|daughter|wife|husband|mrn|dob|attending|resident|physician|provider|surgeon)'
+  STOP: '(?!(?:<<CRED>>|<<STOPW>>)\b)'
+  # a name: "Last, First M", "First M Last", or one word ("GARCIA")
+  NAME: '(?<![A-Za-z])<<STOP>><<TOK>>(?:\s?,\s?<<STOP>><<TOK>>(?:\s<<INI>>)?|(?:\s<<INI>>)?\s<<STOP>><<TOK>>)?'
+  HON: '(?:(?i:dr|mr|mrs|ms)\s?\.?\s{1,2})?'
+  VERBS: 'read|ordered|performed|signed|modified|finalized|reviewed|witnessed|confirmed|verified|dictated|transcribed|entered|created|updated|completed|approved|seen|evaluated|examined|interpreted|attested|authenticated|cosigned|co-signed|administered|collected|referred|accepted|released|discussed|called|notified|assessed|counseled'
+  STAFF_FIELDS: 'author|recorder|responsible provider|attending(?: physician)?|ordering (?:provider|physician)|referring (?:provider|physician)|primary care (?:provider|physician)|pcp|surgeon|assistant|anesthesiologist|cosigner|co-signer|witness|dictating for|cc'
+  PATIENT_FIELDS: 'patient name|patient|name'
+  # after Owner: / Modifier: only a username (one all-caps word, 4+ letters) or "Last, First M" (fields like "Pain Modifier: Low" are common)
+  USER_OR_LASTFIRST: '(?:[A-Z]{4,20}(?![A-Za-z])|<<STOP>><<TOK>>\s?,\s?<<STOP>><<TOK>>(?:\s<<INI>>)?)'
+rules:
+  honorific: '(?<=\b(?i:dr|doctor|mr|mrs|ms)\s?\.?\s{1,2})<<NAME>>'
+  verb_by: '(?<=\b(?i:<<VERBS>>)\s(?i:by)\s?:?\s{1,3}<<HON>>)<<NAME>>'
+  staff_field: '(?<=\b(?i:<<STAFF_FIELDS>>)\s{0,2}:\s{0,3}<<HON>>)<<NAME>>'
+  credential_after: '<<NAME>>(?=\s?,?\s(?:<<CRED>>)\b)'
+  patient_field: '(?<=\b(?i:<<PATIENT_FIELDS>>)\s{0,2}:\s{0,3}<<HON>>)<<NAME>>'
+  owner_modifier: '(?<=\b(?i:owner|modifier)\s{0,2}:\s{0,3})<<USER_OR_LASTFIRST>>'

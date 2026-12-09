@@ -1,0 +1,20 @@
+# the image's Python packages (pinned to the env the app was built and tested with: py310 on the dev server)
+# torch (CPU) is installed before these, from download.pytorch.org; spark-nlp + spark-nlp-jsl after, with the licence
+pyspark==3.5.1
+transformers==5.6.2
+tokenizers==0.22.2
+safetensors==0.7.0
+accelerate==1.10.1
+huggingface_hub==1.33.0
+numpy==1.26.4
+pandas==2.2.3
+pyarrow==23.0.1
+scikit-learn==1.7.2
+cloudpickle==3.1.2
+fastapi==0.139.2
+uvicorn==0.51.0
+psutil==7.2.1
+pyyaml==6.0.3
+ruamel.yaml==0.18.10
+boto3==1.42.55
+requests==2.32.5

@@ -1,0 +1,789 @@
+import {
+  Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow,
+  type Connection, type Edge, type Node, type NodeProps,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, type Config, type Derived, type FlowEdge, type FlowNode, type FlowView, type PlanItem } from "../api";
+import { Params } from "../components/jobs";
+import { InfoPanel } from "../components/info";
+import { DataViewer, VIEWABLE } from "../components/dataview";
+import { RulePicker } from "../components/rules";
+import { TrainMapPanel } from "./TrainMapPanel";
+import { Modal, NumIn, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
+import { connectionProblem, defaults, FIELDS, fieldHelp, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown } from "../stages";
+import { fmtDur, fmtTime, uid, usePoll } from "../util";
+
+type Mode = "monitor" | "edit";
+interface FlowCtxT {
+  defs: Record<string, FlowNode>; derived: Record<string, Derived>; mode: Mode; sel: string | null; cfg: Config | null;
+  missing: (id: string) => string[]; producer: Record<string, string>; askDelete: (id: string) => void;
+}
+const FlowCtx = createContext<FlowCtxT>(null as any);
+
+// ---------------------------------------------------------------- nodes
+function stageStatus(fx: FlowCtxT, id: string): string {
+  const def = fx.defs[id], d = fx.derived[id];
+  if (!fx.cfg?.stages[def.stage!]) return "soon";
+  if (d?.status && ["run", "done", "failed", "stopped"].includes(d.status)) return d.status;
+  return fx.missing(id).length ? "new" : "notrun";
+}
+
+function StageNode({ id }: NodeProps) {
+  const fx = useContext(FlowCtx);
+  const def = fx.defs[id];
+  if (!def) return null;
+  const d = fx.derived[id] || {};
+  const status = stageStatus(fx, id);
+  const spec = fx.cfg?.stages[def.stage!];
+  const pct = d.progress ? Math.round(d.progress.pct * 100) : 0;
+  const sub = status === "run" ? (d.progress?.text || "starting…") : status === "done" ? (d.result || "done") : status === "failed" ? "failed" :
+    status === "stopped" ? (def.stage === "prediction" ? `stopped · ${d.progress?.text || "resumable"}` : "stopped") :
+      status === "new" ? "needs input" : status === "soon" ? "next version" : "not run yet";
+  let badge: ReactNode = null;
+  if (status === "done" && def.stage === "audit" && d.result) badge = <span className="nbadge red">{d.result.replace("flagged ", "").split(" / ")[0]}</span>;
+  else if (status === "stopped" && def.stage === "prediction") badge = <span className="nbadge gray">resume</span>;
+  else if (status === "failed") badge = <span className="nbadge red">!</span>;
+  else if (status === "new") badge = <span className="nbadge">!</span>;
+  const c = 2 * Math.PI * 13;
+  return (
+    <div className={`fnode stage ${status} ${fx.sel === id ? "sel" : ""}`} title={d.error || undefined}>
+      <Handle type="target" position={Position.Left} />
+      {status === "run"
+        ? <svg className="ring" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#11161d" stroke="#2a2414" strokeWidth="4" />
+          <circle cx="16" cy="16" r="13" fill="none" stroke="#f2b441" strokeWidth="4" strokeLinecap="round" strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 16 16)" />
+          <text x="16" y="19.5" textAnchor="middle" fontFamily="IBM Plex Mono" fontSize="9" fill="#f2b441">{pct}</text></svg>
+        : <div className="ic">{{ done: "✓", failed: "✕", stopped: "■", new: "!", soon: "…" }[status] || spec?.icon || "·"}</div>}
+      <div className="t">{def.name}</div>
+      <div className="s">{sub}</div>
+      {badge}
+      {spec?.out && <Handle type="source" position={Position.Right} />}
+      <span className="xdel nodrag" title="delete" onClick={(e) => { e.stopPropagation(); fx.askDelete(id); }}>✕</span>
+    </div>
+  );
+}
+
+function DataNode({ id }: NodeProps) {
+  const fx = useContext(FlowCtx);
+  const def = fx.defs[id];
+  if (!def) return null;
+  const d = fx.derived[id];
+  const made = fx.producer[id];
+  const state = d?.state || (made ? "planned" : "ready");
+  const sub = state === "missing" ? "missing on disk" : state === "planned" ? `made by ${fx.defs[made]?.name || "a stage"}` :
+    state === "partial" ? `partial · ${d?.detail || ""}` : (d?.detail || KIND_LABEL[def.kind!]);
+  return (
+    <div className={`fnode data ${state} ${fx.sel === id ? "sel" : ""}`} title={d?.path || undefined}>
+      {PRODUCED.has(def.kind!) && <Handle type="target" position={Position.Left} />}
+      <div className="ic" style={{ background: KIND_BG[def.kind!], color: KIND_COLOR[def.kind!] }}>{KIND_IC[def.kind!]}</div>
+      <div className="t">{def.ref || "(pick one)"}</div>
+      <div className="s">{sub}</div>
+      <Handle type="source" position={Position.Right} />
+      <span className="xdel nodrag" title="remove" onClick={(e) => { e.stopPropagation(); fx.askDelete(id); }}>✕</span>
+    </div>
+  );
+}
+const nodeTypes = { stage: StageNode, data: DataNode };
+const MINI: Record<string, string> = { notes: "#5aa9f2", preannotation: "#5aa9f2", conll: "#f0884a", pipeline: "#41c9b4", base_pipeline: "#41c9b4", bert: "#41c9b4" };
+
+/** every node reachable from `from` along the edges (its outputs, and everything made from them) */
+function downstream(from: string, edges: { source: string; target: string }[]): Set<string> {
+  const seen = new Set<string>([from]), todo = [from];
+  while (todo.length) {
+    const n = todo.pop()!;
+    for (const e of edges) if (e.source === n && !seen.has(e.target)) { seen.add(e.target); todo.push(e.target); }
+  }
+  return seen;
+}
+
+const toEdge = (e: FlowEdge): Edge => ({ id: `${e.from}__${e.to}`, source: e.from, target: e.to, data: { role: e.role }, label: e.role === "eval" ? "eval" : undefined } as any);
+
+// ---------------------------------------------------------------- page
+export function FlowPage({ edit = false }: { edit?: boolean }) {
+  return <ReactFlowProvider><FlowEditor edit={edit} /></ReactFlowProvider>;
+}
+
+function FlowEditor({ edit }: { edit: boolean }) {
+  const { cfg, cat, toast, reloadJobs, go } = useApp();
+  const rf = useReactFlow();
+  const wrap = useRef<HTMLDivElement>(null);
+  const [flows, reloadFlows] = usePoll(api.flows, 0);
+  const [name, setName] = useState<string>(() => localStorage.getItem("deidflow.flow") || "");
+  const [mode, setMode] = useState<Mode>("monitor");
+  const [defs, setDefs] = useState<Record<string, FlowNode>>({});
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [derived, setDerived] = useState<Record<string, Derived>>({});
+  const [plan, setPlan] = useState<PlanItem[]>([]);
+  const [runner, setRunner] = useState<string | null>(null);
+  const [savedAt, setSavedAt] = useState(0);
+  const [sel, setSel] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [modal, setModal] = useState<ReactNode>(null);
+  const hist = useRef<{ snap: string; tag?: string; t: number }[]>([]);
+  const [histN, setHistN] = useState(0);
+  const S = useRef({ defs, nodes, edges });
+  S.current = { defs, nodes, edges };
+  useEffect(() => { if (edit) { setMode("edit"); history.replaceState(null, "", "#/flow"); } }, [edit]);
+  useEffect(() => { const f = () => setMode("edit"); window.addEventListener("deidflow:edit", f); return () => window.removeEventListener("deidflow:edit", f); }, []);
+
+  // ------------------------------------------------ load + poll
+  useEffect(() => {
+    if (!flows || !flows.length) return;
+    if (!name || !flows.some((f) => f.name === name)) setName(flows[0].name);
+  }, [flows, name]);
+
+  const applyView = useCallback((v: FlowView) => {
+    const ds: Record<string, FlowNode> = {};
+    v.flow.nodes.forEach((n) => { ds[n.id] = n; });
+    setDefs(ds);
+    setNodes(v.flow.nodes.map((n) => ({ id: n.id, type: n.type, position: { x: n.x, y: n.y }, data: {} })));
+    setEdges(v.flow.edges.map((e) => toEdge(e)));
+    setDerived(v.derived); setPlan(v.plan); setRunner(v.runner); setSavedAt(v.flow.saved); setDirty(false);
+  }, [setNodes, setEdges]);
+
+  useEffect(() => {
+    if (!name) return;
+    localStorage.setItem("deidflow.flow", name);
+    api.flow(name).then((v) => {
+      applyView(v); hist.current = []; setHistN(0); setSel(null);
+      setTimeout(() => rf.fitView({ padding: 0.15, duration: 250 }), 80);
+    }).catch((e) => toast(e.message, "err"));
+  }, [name]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const refreshStatus = useCallback(() => {
+    if (!name) return;
+    api.flowStatus(name).then((s) => { setDerived(s.derived); setPlan(s.plan); setRunner(s.runner); }).catch(() => { /* next tick */ });
+  }, [name]);
+  useEffect(() => {
+    const id = setInterval(() => { if (!document.hidden) refreshStatus(); }, 3000);
+    return () => clearInterval(id);
+  }, [refreshStatus]);
+
+  // ------------------------------------------------ derived helpers
+  const flowEdges: FlowEdge[] = useMemo(() => edges.map((e) => ({ from: e.source, to: e.target, role: (e.data as any)?.role })), [edges]);
+  const producer = useMemo(() => {
+    const p: Record<string, string> = {};
+    for (const e of flowEdges) if (defs[e.from]?.type === "stage" && defs[e.to]?.type === "data") p[e.to] = e.from;
+    return p;
+  }, [flowEdges, defs]);
+  const missing = useCallback((id: string) => missingInputs(cfg, defs[id]?.stage || "", id, defs, flowEdges), [cfg, defs, flowEdges]);
+
+  // ------------------------------------------------ history
+  const snapshot = () => JSON.stringify({
+    defs: S.current.defs, nodes: S.current.nodes.map((n) => ({ id: n.id, type: n.type, position: n.position })),
+    edges: S.current.edges.map((e) => ({ id: e.id, source: e.source, target: e.target, data: e.data, label: e.label })),
+  });
+  const pushHist = (tag?: string) => {
+    const now = Date.now(), last = hist.current[hist.current.length - 1];
+    if (tag && last && last.tag === tag && now - last.t < 2000) { last.t = now; return; }
+    hist.current.push({ snap: snapshot(), tag, t: now });
+    if (hist.current.length > 100) hist.current.shift();
+    setHistN(hist.current.length);
+  };
+  const undo = () => {
+    const h = hist.current.pop();
+    if (!h) return;
+    const s = JSON.parse(h.snap);
+    setDefs(s.defs);
+    setNodes(s.nodes.map((n: any) => ({ ...n, data: {} })));
+    setEdges(s.edges);
+    setHistN(hist.current.length); setDirty(true);
+    if (sel && !s.defs[sel]) setSel(null);
+  };
+
+  // ------------------------------------------------ edits
+  const center = (dx = 0, dy = 0) => {
+    const b = wrap.current!.getBoundingClientRect();
+    const p = rf.screenToFlowPosition({ x: b.left + b.width / 2 + 60, y: b.top + b.height / 2 - 40 });
+    const n = S.current.nodes.length % 5;
+    return { x: Math.round(p.x + dx + n * 14), y: Math.round(p.y + dy + n * 14) };
+  };
+  const addStage = (stage: string, at?: { x: number; y: number }) => {
+    if (!cfg) return;
+    pushHist();
+    const spec = cfg.stages[stage], params = defaults(stage, cfg), id = uid("s"), pos = at || center();
+    const newDefs: Record<string, FlowNode> = { [id]: { id, x: 0, y: 0, type: "stage", stage, name: spec.label, params } };
+    const newNodes: Node[] = [{ id, type: "stage", position: pos, data: {} }];
+    const newEdges: Edge[] = [];
+    if (spec.out) {
+      const oid = uid("d");
+      newDefs[oid] = { id: oid, x: 0, y: 0, type: "data", kind: spec.out, source: "app", ref: params.output };
+      newNodes.push({ id: oid, type: "data", position: { x: pos.x + 200, y: pos.y }, data: {} });
+      newEdges.push(toEdge({ from: id, to: oid }));
+    }
+    setDefs((d) => ({ ...d, ...newDefs })); setNodes((n) => [...n, ...newNodes]); setEdges((e) => [...e, ...newEdges]);
+    setSel(id); setDirty(true);
+    toast(`added ${spec.label}: drag from an input's right ● onto it`);
+  };
+  const addData = (kind: string, at?: { x: number; y: number }) => {
+    const items = (cat || []).filter((a) => a.kind === kind && a.exists !== false);
+    const first = items.find((a) => a.source === "config") || items[0];
+    pushHist();
+    const id = uid("d");
+    setDefs((d) => ({ ...d, [id]: { id, x: 0, y: 0, type: "data", kind, source: first?.source || "config", ref: first?.ref || "" } }));
+    setNodes((n) => [...n, { id, type: "data", position: at || center(-260), data: {} }]);
+    setSel(id); setDirty(true);
+  };
+  // a palette item dropped on the canvas: the new box where it was dropped (its top-left corner near the pointer)
+  const onDrop = (e: React.DragEvent) => {
+    const raw = e.dataTransfer.getData(DND);
+    if (!raw || mode !== "edit") return;
+    e.preventDefault();
+    const { type, key } = JSON.parse(raw) as { type: "stage" | "data"; key: string };
+    const p_ = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    const at = { x: Math.round(p_.x - 70), y: Math.round(p_.y - 24) };
+    if (type === "stage") addStage(key, at); else addData(key, at);
+  };
+  // inspector buttons: a new input box already connected to the stage, or connect a box that is on the canvas
+  const addInput = (kind: string, stageId: string, role?: string | null) => {
+    const items = (cat || []).filter((a) => a.kind === kind && a.exists !== false);
+    const first = items.find((a) => a.source === "config") || items[0];
+    pushHist();
+    const id = uid("d"), st = nodes.find((n) => n.id === stageId)?.position || center();
+    const k = edges.filter((e) => e.target === stageId).length;
+    setDefs((d) => ({ ...d, [id]: { id, x: 0, y: 0, type: "data", kind, source: first?.source || "config", ref: first?.ref || "" } }));
+    setNodes((ns) => [...ns, { id, type: "data", position: { x: st.x - 220, y: st.y - 30 + k * 72 }, data: {} }]);
+    setEdges((es) => [...es, toEdge({ from: id, to: stageId, role: role || undefined })]);
+    setSel(id); setDirty(true);
+    toast(`added ${KIND_LABEL[kind]} ${first?.ref || ""} and connected it · pick another one in the inspector if needed`);
+  };
+  const connectInput = (dataId: string, stageId: string, role?: string | null) => {
+    if (edges.some((e) => e.source === dataId && e.target === stageId)) return;
+    if (downstream(stageId, edges).has(dataId)) { toast(`that makes a loop: ${defs[dataId]?.ref} is made from ${defs[stageId]?.name}`, "err"); return; }
+    pushHist();
+    setEdges((es) => [...es, toEdge({ from: dataId, to: stageId, role: role || roleFor(defs[dataId]?.kind, defs[stageId]) })]);
+    setDirty(true);
+    toast(`connected ${defs[dataId]?.ref} → ${defs[stageId]?.name}`);
+  };
+  // a data box's own label map -> into every training stage it feeds (the stage's map wins on the same label)
+  const moveMap = (dataId: string) => {
+    const m = defs[dataId]?.label_map || {};
+    const stages = edges.filter((e) => e.source === dataId && ["train_bert", "prediction"].includes(defs[e.target]?.stage || "")).map((e) => e.target);
+    if (!stages.length || !Object.keys(m).length) return;
+    pushHist();
+    setDefs((ds) => {
+      const n = { ...ds, [dataId]: { ...ds[dataId], label_map: {} } };
+      for (const sid of stages) n[sid] = { ...n[sid], params: { ...(n[sid].params || {}), label_map: { ...m, ...((n[sid].params || {}).label_map || {}) } } };
+      return n;
+    });
+    setDirty(true);
+    toast(`moved the label map into ${stages.length} stage${stages.length > 1 ? "s" : ""} · Save to keep it`);
+  };
+  // a Prediction stage's output boxes follow its datasets and split (predictionOutputs): run after every edit, so connecting,
+  // disconnecting, picking another dataset, renaming the output or changing the split all keep them right
+  const reconcilePreOutputs = () => {
+    const cur = S.current;
+    const nd: Record<string, FlowNode> = { ...cur.defs };
+    const addN: Node[] = [], addE: Edge[] = [], drop: string[] = [], said: string[] = [];
+    for (const st of Object.values(cur.defs)) {
+      if (st.type !== "stage" || st.stage !== "prediction") continue;
+      const p_ = st.params || {}, out = String(p_.output || "");
+      const refs = cur.edges.filter((e) => e.target === st.id && cur.defs[e.source]?.type === "data" && PREDICTION_INPUTS.includes(cur.defs[e.source]?.kind || ""))
+        .map((e) => cur.defs[e.source].ref || "");
+      if (refs.length > 1 && refs.some((r) => !r)) continue;               // a dataset not picked yet
+      const want = predictionOutputs(out, refs, p_.split).flat();
+      const have = cur.edges.filter((e) => e.source === st.id && cur.defs[e.target]?.type === "data").map((e) => e.target);
+      const used = new Set<string>(), free: string[] = [];
+      for (const id of have) { const r = nd[id].ref || ""; if (want.includes(r) && !used.has(r)) used.add(r); else free.push(id); }
+      const need = want.filter((w) => !used.has(w));
+      if (!need.length && !free.length) continue;
+      need.forEach((w, i) => { if (i < free.length) nd[free[i]] = { ...nd[free[i]], ref: w }; });
+      const pos = cur.nodes.find((n) => n.id === st.id)?.position || { x: 0, y: 0 };
+      const last = cur.nodes.find((n) => n.id === have[have.length - 1])?.position;
+      need.slice(free.length).forEach((w, i) => {
+        const nid = uid("d");
+        nd[nid] = { id: nid, x: 0, y: 0, type: "data", kind: "preannotation", source: "app", ref: w };
+        addN.push({ id: nid, type: "data", position: last ? { x: last.x, y: last.y + 90 * (i + 1) } : { x: pos.x + 220, y: pos.y + 90 * i }, data: {} });
+        addE.push(toEdge({ from: st.id, to: nid }));
+      });
+      free.slice(need.length).forEach((id) => { drop.push(id); delete nd[id]; });
+      said.push(`${st.name}: ${want.length === 1 ? "output" : `${want.length} outputs`} ${want.join(", ")}`);
+    }
+    if (!said.length) return;
+    setDefs(nd);
+    setNodes((ns) => [...ns.filter((n) => !drop.includes(n.id)), ...addN]);
+    setEdges((es) => [...es.filter((e) => !drop.includes(e.source) && !drop.includes(e.target)), ...addE]);
+    setDirty(true);
+    toast(said.join(" · "));
+  };
+  useEffect(() => { if (mode === "edit") reconcilePreOutputs(); }, [defs, edges, mode]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const updateDef = (id: string, patch: Partial<FlowNode>, tag?: string) => {
+    pushHist(tag || `${id}:${Object.keys(patch).join(",")}`);
+    const curDef = S.current.defs[id];
+    if (curDef?.type === "stage" && curDef.stage === "prediction" && patch.params) {
+      const np = { ...patch.params };
+      if (np.split === "test_train" && (np.test_size === undefined || np.test_size === "")) np.test_size = cfg?.split?.test_size ?? 0.25;
+      if (np.mode === "eval" && np.ignore === undefined && cfg) np.ignore = FIELDS.prediction.find((f) => f.key === "ignore")!.def(cfg);   // older stages
+      setDefs((ds) => ({ ...ds, [id]: { ...ds[id], ...patch, params: np } }));   // its output boxes: reconcilePreOutputs
+      setDirty(true);
+      return;
+    }
+    setDefs((ds) => {
+      const n = { ...ds, [id]: { ...ds[id], ...patch } };
+      const out = patch.params?.output;
+      if (out !== undefined && ds[id].type === "stage")
+        for (const e of S.current.edges) if (e.source === id && n[e.target]?.type === "data") n[e.target] = { ...n[e.target], ref: String(out) };
+      return n;
+    });
+    setDirty(true);
+  };
+  const setRole = (edgeId: string, role: string) => {
+    pushHist();
+    setEdges((es) => es.map((e) => (e.id === edgeId ? { ...e, data: { ...(e.data || {}), role }, label: role === "eval" ? "eval" : undefined } : e)));
+    setDirty(true);
+  };
+  const disconnect = (edgeId: string) => { pushHist(); setEdges((es) => es.filter((e) => e.id !== edgeId)); setDirty(true); };
+  // CoNLL into a training stage: the first one is train data, later ones eval (switch it in the inspector)
+  const roleFor = (kind: string | undefined, dst: FlowNode) =>
+    dst.stage === "train_bert" && kind === "conll"
+      ? (edges.some((e) => e.target === dst.id && defs[e.source]?.kind === "conll" && ((e.data as any)?.role || "train") === "train") ? "eval" : "train")
+      : undefined;
+  // stage -> stage: through the first stage's output (the one it already has, or a new output node)
+  const connectThroughOutput = (src: FlowNode, dst: FlowNode) => {
+    const spec = cfg?.stages[src.stage!];
+    if (!spec?.out) { toast(`${spec?.label || src.name} makes no output file to pass on`, "err"); return; }
+    let outId = edges.find((e) => e.source === src.id && defs[e.target]?.type === "data" && defs[e.target]?.kind === spec.out)?.target;
+    const outDef: FlowNode = outId ? defs[outId]
+      : { id: uid("d"), x: 0, y: 0, type: "data", kind: spec.out, source: "app", ref: String(src.params?.output || src.name || "output") };
+    const prob = connectionProblem(cfg, outDef, dst, false);
+    if (prob) { toast(prob, "err"); return; }
+    if (outId && edges.some((e) => e.source === outId && e.target === dst.id)) return;
+    pushHist();
+    const add: Edge[] = [];
+    if (!outId) {
+      outId = outDef.id;
+      const a = nodes.find((n) => n.id === src.id)!.position, b = nodes.find((n) => n.id === dst.id)!.position;
+      setDefs((d) => ({ ...d, [outDef.id]: outDef }));
+      setNodes((ns) => [...ns, { id: outDef.id, type: "data", position: { x: Math.round((a.x + b.x) / 2), y: Math.round((a.y + b.y) / 2) + 80 }, data: {} }]);
+      add.push(toEdge({ from: src.id, to: outDef.id }));
+    }
+    const role = roleFor(spec.out, dst);
+    add.push(toEdge({ from: outId, to: dst.id, role }));
+    setEdges((es) => [...es, ...add]);
+    setDirty(true);
+    toast(`connected through ${outDef.ref}${role ? ` as ${role} data` : ""} · Save to keep it`);
+  };
+  const onConnect = (c: Connection) => {
+    const src = defs[c.source!], dst = defs[c.target!];
+    if (src?.type === "stage" && dst?.type === "stage") return connectThroughOutput(src, dst);
+    if (downstream(c.target!, edges).has(c.source!)) { toast(`that makes a loop: ${src?.ref || src?.name} is made from ${dst?.name || dst?.ref}`, "err"); return; }
+    const prob = connectionProblem(cfg, src, dst, !!producer[c.target!]);
+    if (prob) { toast(prob, "err"); return; }
+    if (edges.some((e) => e.source === c.source && e.target === c.target)) return;
+    pushHist();
+    const role = roleFor(src.kind, dst);
+    setEdges((es) => [...es, toEdge({ from: c.source!, to: c.target!, role })]);
+    setDirty(true);
+    if (role) toast(`connected as ${role} data · click the role in the inspector to switch`);
+  };
+  const doDelete = (ids: string[]) => {
+    pushHist();
+    const gone = new Set(ids);
+    setDefs((ds) => { const n = { ...ds }; gone.forEach((g) => delete n[g]); return n; });
+    setNodes((ns) => ns.filter((n) => !gone.has(n.id)));
+    setEdges((es) => es.filter((e) => !gone.has(e.source) && !gone.has(e.target)));
+    setSel(null); setDirty(true); setModal(null);
+    toast(`deleted ${ids.length} node${ids.length > 1 ? "s" : ""} · ↶ Undo or Ctrl+Z brings ${ids.length > 1 ? "them" : "it"} back`);
+  };
+  const askDelete = (id: string) => {
+    const n = S.current.defs[id];
+    if (!n) return;
+    const es = S.current.edges;
+    const ins = es.filter((e) => e.target === id).length, outs = es.filter((e) => e.source === id).map((e) => e.target);
+    const made = n.type === "stage" ? outs.filter((o) => S.current.defs[o]?.type === "data") : [];
+    const users = [...new Set(made.flatMap((o) => es.filter((e) => e.source === o).map((e) => S.current.defs[e.target]?.name || e.target)))];
+    const running = derived[id]?.status === "run";
+    let withOuts = false;
+    setModal(
+      <Modal title={n.type === "stage" ? `Delete stage "${n.name}"?` : `Remove "${n.ref}" from the flow?`} onClose={() => setModal(null)}
+        actions={<><button className="btn" onClick={() => setModal(null)}>Cancel</button>
+          <button className="btn dangerfill" onClick={() => doDelete(withOuts ? [id, ...made] : [id])}>{n.type === "stage" ? "Delete stage" : "Remove"}</button></>}>
+        {running && <div className="need">This stage's job is running. Deleting the stage from the drawing does not stop the job.</div>}
+        It has <b>{ins}</b> input{ins === 1 ? "" : "s"} and <b>{outs.length}</b> output{outs.length === 1 ? "" : "s"}; those connections go.
+        {made.length > 0 && <>
+          <ul>{made.map((o) => <li key={o}>{S.current.defs[o]?.ref}</li>)}</ul>
+          <label className="cb"><input type="checkbox" onChange={(e) => { withOuts = e.target.checked; }} />
+            <span>also remove its outputs from the flow{users.length ? <> (then <b>{users.join(", ")}</b> lose{users.length === 1 ? "s" : ""} an input)</> : null}</span></label>
+        </>}
+        <div className="note mt">Files on disk are never deleted: runs/, models/ and data/ stay as they are. Save to keep the change.</div>
+      </Modal>);
+  };
+  const autoLayout = () => {
+    pushHist();
+    const depth: Record<string, number> = {};
+    const preds: Record<string, string[]> = {};
+    flowEdges.forEach((e) => { (preds[e.to] ||= []).push(e.from); });
+    const dfs = (id: string, seen: Set<string>): number => {
+      if (depth[id] !== undefined) return depth[id];
+      if (seen.has(id)) return 0;
+      seen.add(id);
+      return (depth[id] = Math.max(-1, ...(preds[id] || []).map((p) => dfs(p, seen))) + 1);
+    };
+    nodes.forEach((n) => dfs(n.id, new Set()));
+    const cols: Record<number, Node[]> = {};
+    [...nodes].sort((a, b) => a.position.y - b.position.y).forEach((n) => { (cols[depth[n.id]] ||= []).push(n); });
+    const pos: Record<string, { x: number; y: number }> = {};
+    Object.entries(cols).forEach(([d, ns]) => ns.forEach((n, i) => { pos[n.id] = { x: 30 + Number(d) * 200, y: 30 + i * 92 }; }));
+    setNodes((ns) => ns.map((n) => ({ ...n, position: pos[n.id] || n.position })));
+    setDirty(true);
+    setTimeout(() => rf.fitView({ padding: 0.15, duration: 250 }), 50);
+  };
+
+  // ------------------------------------------------ save / run
+  const save = () => {
+    const body = {
+      nodes: Object.values(defs).map((d) => { const n = nodes.find((x) => x.id === d.id); return { ...d, x: n?.position.x ?? 0, y: n?.position.y ?? 0 }; }),
+      edges: flowEdges,
+    };
+    api.saveFlow(name, body).then((v) => {
+      setDerived(v.derived); setPlan(v.plan); setRunner(v.runner); setSavedAt(v.flow.saved); setDirty(false);
+      toast(`saved flows/${name}.yaml`, "ok"); reloadFlows();
+    }).catch((e) => toast(e.message, "err"));
+  };
+  const runFlow = () => {
+    if (dirty) return toast("save the flow first", "err");
+    api.runFlow(name).then((j) => { toast(`▶ running the flow · job ${j.name}`, "ok"); refreshStatus(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
+  };
+  const runStage = (id: string) => {
+    if (dirty) return toast("save the flow first", "err");
+    api.runNode(name, id).then((j) => { toast(`started ${j.name}`, "ok"); refreshStatus(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
+  };
+  const stopJob = (job: string) => api.stop(job).then(() => { toast(`stopped ${job}`); refreshStatus(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
+  const newFlow = () => {
+    let nm = "", tpl = true;
+    setModal(
+      <Modal title="New flow" onClose={() => setModal(null)}
+        actions={<><button className="btn" onClick={() => setModal(null)}>Cancel</button>
+          <button className="btn primary" onClick={() => api.createFlow(nm.trim(), tpl).then(() => { setModal(null); reloadFlows(); setName(nm.trim()); toast(`created flows/${nm.trim()}.yaml`, "ok"); }).catch((e) => toast(e.message, "err"))}>Create</button></>}>
+        <div className="field"><label>name (letters, digits, _ . -)</label><input className="in" autoFocus placeholder="round_11" onChange={(e) => { nm = e.target.value; }} /></div>
+        <label className="cb"><input type="checkbox" defaultChecked onChange={(e) => { tpl = e.target.checked; }} /><span>start from the starter flow (teacher → pre-annotate → audit, and training), built from config.yaml</span></label>
+      </Modal>);
+  };
+  const showYaml = () => api.flowYaml(name).then((t) => setModal(
+    <Modal wide title={`flows/${name}.yaml`} onClose={() => setModal(null)}><pre className="log" style={{ borderRadius: 5, maxHeight: "65vh" }}>{t}</pre>
+      {dirty && <div className="need mt">unsaved changes are not in the file yet</div>}</Modal>)).catch((e) => toast(e.message, "err"));
+
+  // ------------------------------------------------ keys
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement).tagName;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(tag) || modal) return;
+      if (e.key === "Escape") setSel(null);
+      if (mode !== "edit") return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); return; }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        const se = S.current.edges.filter((x) => x.selected);
+        if (se.length) { pushHist(); setEdges((es) => es.filter((x) => !x.selected)); setDirty(true); return; }
+        if (sel) askDelete(sel);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  // ------------------------------------------------ view
+  const viewEdges = useMemo(() => edges.map((e) => {
+    const live = derived[e.source]?.status === "run" || derived[e.target]?.status === "run";
+    const ts = derived[e.target]?.status, planned = !live && (ts === "notrun" || ts === "new" || derived[e.target]?.state === "planned" || !derived[e.target]);
+    const hl = sel && (e.source === sel || e.target === sel);
+    return {
+      ...e, animated: live,
+      style: { stroke: live ? "#f2b441" : hl ? "#8193ad" : planned ? "#2f3a4a" : "#3a475a", strokeWidth: hl ? 2.2 : 1.6, strokeDasharray: planned && !live ? "4 5" : undefined },
+      labelBgPadding: [4, 2] as [number, number], labelBgBorderRadius: 3,
+    };
+  }), [edges, derived, sel]);
+  const stageIds = Object.values(defs).filter((d) => d.type === "stage").map((d) => d.id);
+  const fx: FlowCtxT = { defs, derived, mode, sel, cfg, missing, producer, askDelete };
+  const count = (st: string) => stageIds.filter((id) => stageStatus(fx, id) === st).length;
+
+  return (
+    <FlowCtx.Provider value={fx}>
+      <div className={`flowpage ${mode === "edit" ? "editing" : "monitor"}`}>
+        <div className="ftool">
+          <h1>Flow</h1>
+          <div style={{ width: 170 }}>
+            <Select value={name} options={[...(flows || []).map((f) => ({ value: f.name, label: `${f.name}.yaml` })), { value: "__new", label: "+ new flow…" }]}
+              onChange={(v) => { if (v === "__new") newFlow(); else if (!dirty || confirm("Discard unsaved changes?")) setName(v); }} />
+          </div>
+          <div className="seg"><a className={mode === "monitor" ? "on" : ""} onClick={() => setMode("monitor")}>◉ Monitor</a>
+            <a className={`edit ${mode === "edit" ? "on" : ""}`} onClick={() => setMode("edit")}>✎ Edit</a></div>
+          {dirty && <span className="dirty">● unsaved changes</span>}
+          <span className="spacer" />
+          {mode === "edit" && <>
+            <button className="btn" onClick={autoLayout}>Auto-layout</button>
+            <button className="btn" disabled={!histN} onClick={undo}>↶ Undo</button>
+          </>}
+          <button className={`btn ${dirty ? "blue" : ""}`} disabled={!dirty} onClick={save}>Save</button>
+          {runner
+            ? <button className="btn danger" onClick={() => stopJob(runner)}>■ Stop flow run</button>
+            : <button className="btn primary" disabled={dirty} onClick={runFlow} title={dirty ? "save first" : "run every stage that isn't done, in order"}>▶ Run flow</button>}
+        </div>
+        <div className="canvas" ref={wrap} onDrop={onDrop}
+          onDragOver={(e) => { if (mode === "edit" && e.dataTransfer.types.includes(DND)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } }}>
+          <ReactFlow nodes={nodes} edges={viewEdges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+            onConnect={onConnect} onNodeClick={(_, n) => setSel(n.id)} onPaneClick={() => setSel(null)}
+            onNodeDragStart={() => pushHist()} onNodeDragStop={() => setDirty(true)}
+            nodesDraggable={mode === "edit"} nodesConnectable={mode === "edit"} elementsSelectable edgesFocusable={mode === "edit"}
+            deleteKeyCode={null} selectionKeyCode={null} multiSelectionKeyCode={null}
+            minZoom={0.25} maxZoom={1.8} proOptions={{ hideAttribution: true }}>
+            <Background variant={BackgroundVariant.Dots} gap={18} size={1} color={mode === "edit" ? "#26344a" : "#1c2430"} />
+            <Controls showInteractive={false} position="bottom-right" style={{ marginRight: 222 }} />
+            <MiniMap pannable zoomable position="bottom-right" maskColor="rgba(10,13,18,.72)" style={{ width: 190, height: 120 }}
+              nodeColor={(n) => (n.type === "stage" ? "#3a475a" : MINI[defs[n.id]?.kind || ""] || "#41c9b4")} />
+          </ReactFlow>
+          {mode === "edit" && cfg && <Palette cfg={cfg} addStage={addStage} addData={addData} />}
+          {runner && <div className="banner">▶ the flow is running · job <span className="link" onClick={() => go(`#/jobs/${runner}`)}>{runner}</span></div>}
+          <div className="legend"><span><i style={{ background: "var(--blue)" }} />notes / pre-ann.</span><span><i style={{ background: "var(--orange)" }} />CoNLL</span>
+            <span><i style={{ background: "var(--teal)" }} />model / pipeline</span><span><i style={{ background: "#2c3746", borderRadius: "50%" }} />stage</span></div>
+          <div className="statusline">{Object.keys(defs).length} nodes · {stageIds.length} stages · <b className="g">{count("done")} done</b> · <b className="y">{count("run")} running</b>
+            {count("stopped") > 0 && <> · {count("stopped")} stopped</>}{count("failed") > 0 && <> · <b className="r">{count("failed")} failed</b></>} · {count("notrun")} not run
+            {count("new") > 0 && <> · <b className="y">{count("new")} need input</b></>}</div>
+        </div>
+        <Inspector name={name} sel={sel} mode={mode} defs={defs} edges={edges} derived={derived} plan={plan} runner={runner} savedAt={savedAt} dirty={dirty}
+          fx={fx} setSel={setSel} setMode={setMode} updateDef={updateDef} setRole={setRole} disconnect={disconnect}
+          runStage={runStage} stopJob={stopJob} showYaml={showYaml} addInput={addInput} connectInput={connectInput} moveMap={moveMap} />
+      </div>
+      {modal}
+    </FlowCtx.Provider>
+  );
+}
+
+// ---------------------------------------------------------------- palette
+const DND = "application/x-deidflow-item";
+function Palette({ cfg, addStage, addData }: { cfg: Config; addStage: (s: string) => void; addData: (k: string) => void }) {
+  const { toast } = useApp();
+  const drag = (type: "stage" | "data", key: string) => (e: React.DragEvent) => {
+    e.dataTransfer.setData(DND, JSON.stringify({ type, key }));
+    e.dataTransfer.effectAllowed = "copy";
+  };
+  const hint = () => toast("double-click to add it, or drag it onto the canvas");
+  return (
+    <div className="palette">
+      <h6>Add a stage</h6>
+      {Object.entries(cfg.stages).map(([k, s]) => <div key={k} className="pi" draggable onDragStart={drag("stage", k)}
+        onClick={hint} onDoubleClick={() => addStage(k)} title="double-click to add · or drag onto the canvas"><i>{s.icon}</i>{s.label}</div>)}
+      <h6 style={{ marginTop: 12 }}>Add an input</h6>
+      {["notes", "conll", "preannotation", "base_pipeline", "pipeline", "bert"].map((k) => (
+        <div key={k} className="pi d" draggable onDragStart={drag("data", k)} onClick={hint} onDoubleClick={() => addData(k)} title="double-click to add · or drag onto the canvas">
+          <i style={{ color: KIND_COLOR[k], background: KIND_BG[k] }}>{KIND_IC[k][0]}</i>{KIND_LABEL[k]}</div>))}
+      <div className="note" style={{ marginTop: 10 }}>next: {Object.values(cfg.coming).join(" · ")}</div>
+      <div className="tip">double-click to add · or drag onto the canvas · drag a node to move it · drag from a node's right ● onto a stage to connect · ✕ or Delete removes · Ctrl+Z undo · Save keeps it</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- inspector
+interface InspProps {
+  name: string; sel: string | null; mode: Mode; defs: Record<string, FlowNode>; edges: Edge[]; derived: Record<string, Derived>; plan: PlanItem[];
+  runner: string | null; savedAt: number; dirty: boolean; fx: FlowCtxT; setSel: (s: string | null) => void; setMode: (m: Mode) => void;
+  updateDef: (id: string, p: Partial<FlowNode>, tag?: string) => void; setRole: (edgeId: string, role: string) => void; disconnect: (edgeId: string) => void;
+  runStage: (id: string) => void; stopJob: (job: string) => void; showYaml: () => void;
+  addInput: (kind: string, stageId: string, role?: string | null) => void; connectInput: (dataId: string, stageId: string, role?: string | null) => void;
+  moveMap: (dataId: string) => void;
+}
+
+function JobMini({ job }: { job: string }) {
+  const { go } = useApp();
+  const [j] = usePoll(() => api.job(job, 8), 3000, [job]);
+  if (!j) return null;
+  const res = j.resources || [], last = res[res.length - 1];
+  return (
+    <div className="sec">
+      <h4>job <span className="a" onClick={() => go(`#/jobs/${j.name}`)}>open ↗</span></h4>
+      <div className="kv"><span>job</span><span>{j.name}</span><span>started</span><span>{fmtTime(j.started)} · {fmtDur(j.duration)}</span>
+        {last && <><span>job CPU · RAM</span><span>{last.job_cores.toFixed(1)} cores · {last.job_ram_gb.toFixed(1)} GB</span></>}</div>
+      {res.length > 1 && <div className="mt"><Spark pts={res.map((r) => [r.t, r.job_cores])} color="#f2b441" height={46} /></div>}
+      <pre className="tail mt">{(j.log || "").split("\n").slice(-6).join("\n") || "(no output yet)"}</pre>
+    </div>
+  );
+}
+
+/** a finished stage's results in the inspector, and the button to its full report */
+function StageReport({ stage, job, status }: { stage: string; job: string; status: string }) {
+  const { go } = useApp();
+  const [cf] = usePoll(() => (stage === "code_filter" && status === "done" ? api.codes(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
+  const [tr] = usePoll(() => (stage === "train_bert" && status === "done" ? api.training(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
+  const [ev] = usePoll(() => (stage === "prediction" && status !== "run" ? api.evalReport(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
+  const label = ev?.datasets?.length ? "Open evaluation report →" : { audit: "Open audit report →", code_filter: "Open code filter report →", train_bert: "Open training report →",
+    build_pipeline: "Open pipeline report →", prediction: "Open prediction job →" }[stage] || "Open job →";
+  const f3 = (x: number | null | undefined) => (x == null ? "—" : x.toFixed(3));
+  const S = cf?.summary;
+  const best = tr?.evals?.length ? tr.evals.reduce((a: any, b: any) => ((b.f1 ?? 0) > (a.f1 ?? 0) ? b : a)) : null;
+  return (
+    <div className="sec">
+      <h4>results</h4>
+      {S && <div className="kv" style={{ marginBottom: 10 }}>
+        <span>codes set to O</span><span>{S.codes} in {S.notes_with_codes} of {S.notes} notes</span>
+        <span>entities</span><span>{S.entities_before} → {S.entities_after}</span>
+        <span>cleaned CoNLL</span><span>{String(S.conll).split("/").slice(-1)[0]}</span></div>}
+      {tr && <div className="kv" style={{ marginBottom: 10 }}>
+        <span>best dev tok F1</span><span className="g">{(tr.meta?.best_dev_tok_f1 ?? best?.f1)?.toFixed?.(3) ?? "—"}</span>
+        <span>P · R</span><span>{best ? `${best.p?.toFixed(3)} · ${best.r?.toFixed(3)}` : "—"}</span>
+        <span>model</span><span>{tr.model.ready ? `${tr.output} · ${tr.model.size_mb} MB` : "not saved"}</span>
+        {tr.model.new_labels.length > 0 && <><span>new labels</span><span className="y">{tr.model.new_labels.join(", ")}</span></>}</div>}
+      {ev?.datasets?.length > 0 && <table className="ctable" style={{ marginBottom: 10 }}>
+        <thead><tr><th>dataset</th><th>F1</th><th>R</th><th>P</th><th>found</th><th>leaked</th></tr></thead>
+        <tbody>{ev.datasets.map((d: any) => { const a = d.scores[d.scores.length - 1]; return (
+          <tr key={d.k}><td className="mono" title={`${d.notes} notes · ${d.kind}`}>{d.name}</td><td className="mono g">{f3(a.F1)}</td><td className="mono">{f3(a.R)}</td>
+            <td className="mono">{f3(a.P)}</td><td className="mono">{f3(a.found)}</td><td className={`mono ${a.leaked_chunks ? "r" : ""}`}>{a.leaked_chunks}</td></tr>); })}</tbody></table>}
+      <div className="acts">
+        <button className="btn primary" onClick={() => go(`#/jobs/${job}`)}>{label}</button>
+        {stage === "code_filter" && status === "done" && <a className="btn" href={api.conllFileUrl(job)} download>⬇ cleaned CoNLL</a>}
+      </div>
+    </div>
+  );
+}
+
+function Inspector(p: InspProps) {
+  const { cfg, cat, go } = useApp();
+  const [viewing, setViewing] = useState<{ kind: string; ref: string; source: string } | null>(null);
+  const { sel, defs, mode, derived, fx } = p;
+  const edit = mode === "edit";
+  if (!sel || !defs[sel]) {
+    const stages = Object.values(defs).filter((d) => d.type === "stage");
+    return (
+      <aside className="insp">
+        <header><div className="kind">flow</div><h2>{p.name}.yaml</h2>
+          <div className="st">{stages.length} stages · saved {fmtTime(p.savedAt)}{p.dirty && <span className="y"> · unsaved changes</span>}</div></header>
+        <div className="sec"><h4>stages</h4>
+          {stages.map((s) => { const st = stageStatus(fx, s.id); return (
+            <div key={s.id} className="inrow click" onClick={() => p.setSel(s.id)}><span className="nm">{s.name}</span><span style={{ marginLeft: "auto" }}><Pill status={st} /></span></div>); })}
+          {!stages.length && <div className="note">no stages yet: switch to ✎ Edit and add one</div>}
+        </div>
+        <div className="sec"><h4>▶ run flow would</h4>
+          {p.plan.length ? p.plan.map((x, i) => <div key={x.node} className="note">{i + 1}. {x.action} · <span style={{ color: "var(--text)" }}>{x.name}</span></div>)
+            : <div className="note g">nothing to do: every stage is done</div>}
+          <div className="note mt">done stages are skipped; each stage runs as its own job, one after another</div>
+        </div>
+        <div className="sec acts">
+          {!edit && <button className="btn" onClick={() => p.setMode("edit")}>✎ Edit flow</button>}
+          <button className="btn" onClick={p.showYaml}>View YAML</button>
+          <button className="btn" onClick={() => go("#/jobs")}>All jobs</button>
+        </div>
+      </aside>
+    );
+  }
+  const n = defs[sel];
+  const d = derived[sel] || {};
+  const ins = p.edges.filter((e) => e.target === sel), outs = p.edges.filter((e) => e.source === sel);
+
+  if (n.type === "data") {
+    const made = fx.producer[sel];
+    const options = (cat || []).filter((a) => a.kind === n.kind);
+    return (
+      <aside className="insp">
+        <header><div className="kind" style={{ color: KIND_COLOR[n.kind!] }}>{KIND_LABEL[n.kind!]} · {n.source === "app" ? "app output" : "config.yaml"}</div>
+          <h2>{n.ref || "(pick one)"}</h2><div className="st">{d.state || "—"}{d.detail ? ` · ${d.detail}` : ""}</div></header>
+        {edit && !made && <div className="sec"><div className="field"><label>which {KIND_LABEL[n.kind!]}</label>
+          <Select value={`${n.source}:${n.ref}`} options={[...(n.ref && !options.some((o) => o.ref === n.ref && o.source === n.source) ? [{ value: `${n.source}:${n.ref}`, label: `${n.ref} (not found)` }] : []),
+            ...options.map((o) => ({ value: `${o.source}:${o.ref}`, label: `${o.ref} · ${o.source === "app" ? "app" : "config"}${o.exists === false ? " · missing" : ""}` }))]}
+            onChange={(v) => { const [source, ...r] = v.split(":"); p.updateDef(sel, { source: source as any, ref: r.join(":") }); }} /></div></div>}
+        {edit && made && <div className="sec note">the name is set by <b style={{ color: "var(--text)" }}>{defs[made]?.name}</b>'s "save as"</div>}
+        {n.ref && <InfoPanel kind={n.kind!} refName={n.ref} source={n.source || "config"} />}
+        <div className="sec"><div className="kv">
+          <span>path</span><span>{d.path || "—"}</span>
+          <span>made by</span><span>{made ? defs[made]?.name : "config.yaml / on disk"}</span>
+          <span>used by</span><span>{outs.map((e) => defs[e.target]?.name || defs[e.target]?.ref).join(", ") || "—"}</span>
+        </div></div>
+        <div className="sec acts">
+          {VIEWABLE.includes(n.kind!) && n.ref && d.exists && <button className="btn primary" onClick={() => setViewing({ kind: n.kind!, ref: n.ref!, source: n.source || "config" })}>View data</button>}
+          {edit && <button className="btn danger" onClick={() => fx.askDelete(sel)}>Remove from flow</button>}
+        </div>
+        {viewing && <DataViewer kind={viewing.kind} refName={viewing.ref} source={viewing.source} onClose={() => setViewing(null)} />}
+      </aside>
+    );
+  }
+
+  // stage
+  const spec = cfg?.stages[n.stage!];
+  const st = stageStatus(fx, sel);
+  const miss = fx.missing(sel);
+  const params = n.params || {};
+  const roleable = n.stage === "train_bert";
+  return (
+    <aside className="insp">
+      <header><div className="kind">stage · {spec?.label || cfg?.coming[n.stage!] || n.stage}<span style={{ marginLeft: "auto" }}><Pill status={st} /></span></div>
+        <h2>{n.name}</h2><div className="st">{d.runs ? `${d.runs} run${d.runs > 1 ? "s" : ""} · last ${d.job}` : "never run"}</div></header>
+      {edit && <div className="sec"><div className="field"><label>stage name</label><TextIn value={n.name} onChange={(v) => p.updateDef(sel, { name: v })} /></div></div>}
+      {!edit && (st === "run" || st === "stopped" || st === "failed" || st === "done") && (
+        <div className="sec">
+          {d.progress ? <ProgressBar p={d.progress} status={st === "run" ? "running" : st} /> : <div className="mono muted">{st === "run" ? "starting…" : ""}</div>}
+          {d.result && <div className="mono mt">result <b>{d.result}</b></div>}
+          {d.error && <div className="errbox">{d.error}</div>}
+        </div>)}
+      <div className="sec"><h4>inputs</h4>
+        {ins.map((e) => { const s = defs[e.source]; if (!s) return null; const role = (e.data as any)?.role || "train"; return (
+          <div key={e.id} className="inrow"><i style={{ background: KIND_COLOR[s.kind!] || "#8592a3" }} /><span className="nm">{s.ref || s.name}</span>
+            {roleable && s.kind === "conll" && (edit
+              ? <span className={`role ${role}`} title="click: train ↔ eval" onClick={() => p.setRole(e.id, role === "eval" ? "train" : "eval")}>{role}</span>
+              : <span className={`role ${role}`}>{role}</span>)}
+            {edit && <span className="x" title="disconnect" onClick={() => p.disconnect(e.id)}>✕</span>}
+          </div>); })}
+        {!edit && miss.map((m) => <div key={m} className="need">{m}</div>)}
+        {edit && spec && spec.inputs.map((i) => {
+          const n_ = ins.filter((e) => { const s_ = defs[e.source]; return s_?.type === "data" && i.kinds.includes(s_.kind!) && (i.role == null || ((e.data as any)?.role || "train") === i.role); }).length;
+          const need = n_ < i.min, more = !need && n_ < i.max;
+          if (!need && !more) return null;
+          const after = downstream(sel, p.edges);                 // its own outputs and what they feed: would be a loop
+          const ready = (id: string) => (derived[id]?.state || "ready") !== "planned" && derived[id]?.exists !== false;
+          const onCanvas = Object.values(defs).filter((d_) => d_.type === "data" && i.kinds.includes(d_.kind!) && !after.has(d_.id)
+            && !ins.some((e) => e.source === d_.id)).sort((a_, b_) => Number(ready(b_.id)) - Number(ready(a_.id)));
+          const what = i.kinds.map((k) => KIND_LABEL[k]).join(" / ");
+          return (
+            <div key={i.key} className={need ? "need" : "addrow"}>
+              <div>{i.key}{i.role ? ` (${i.role})` : ""}: {need ? `needs ${i.min === 1 ? "a" : i.min} ${what}` : i.min === 0 && n_ === 0 ? `optional ${what}` : `add another ${what}`}</div>
+              <div className="row" style={{ marginTop: 6, gap: 6 }}>
+                {onCanvas.slice(0, 4).map((d_) => <button key={d_.id} className="btn small" title={ready(d_.id) ? "on disk" : "made by another stage, not made yet"}
+                  onClick={() => p.connectInput(d_.id, sel, i.role)}>↳ connect {d_.ref || d_.name}{ready(d_.id) ? "" : " (not made yet)"}</button>)}
+                {i.kinds.map((k) => <button key={k} className="btn small" onClick={() => p.addInput(k, sel, i.role)}>+ new {KIND_LABEL[k]}</button>)}
+              </div>
+            </div>);
+        })}
+        {!ins.length && !miss.length && !edit && <div className="note">none</div>}
+      </div>
+      {n.stage === "train_bert" && <TrainMapPanel
+        inputs={ins.map((e) => ({ node: defs[e.source], role: (e.data as any)?.role || "train" })).filter((x) => x.node?.kind === "conll" && x.node.ref)}
+        base={ins.map((e) => defs[e.source]).find((x) => x?.kind === "bert" && x.ref) || null}
+        map={params.label_map || {}} edit={true}
+        onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
+      {n.stage === "build_pipeline" && <RulePicker value={params.rules} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, rules: v } }, `${sel}:rules`)} />}
+      {n.stage === "prediction" && params.mode === "eval" && <TrainMapPanel mode="eval"
+        inputs={ins.map((e) => ({ node: defs[e.source], role: "data" })).filter((x) => (x.node?.kind === "conll" || x.node?.kind === "preannotation") && x.node.ref)}
+        base={ins.map((e) => defs[e.source]).find((x) => (x?.kind === "pipeline" || x?.kind === "base_pipeline") && x.ref) || null}
+        ignore={String(params.ignore ?? "").split(",").map((x) => x.trim()).filter(Boolean)}
+        map={params.label_map || {}} edit={true}
+        onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
+      <div className="sec"><h4>parameters</h4>
+        {edit
+          ? (FIELDS[n.stage!] || []).filter((f) => shown(f, params)).map((f) => (
+            <div className="field" key={f.key}><label>{f.label}</label>
+              {f.type === "select" ? <Select value={params[f.key]} options={selectOptions(f, params[f.key])} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
+                : f.type === "text" ? <TextIn value={params[f.key]} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
+                  : <NumIn value={params[f.key]} float={f.type === "float"} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />}
+              {fieldHelp(f, params) && <div className="help">{fieldHelp(f, params)}</div>}
+            </div>))
+          : <div className="kv">{(FIELDS[n.stage!] || []).filter((f) => shown(f, params)).map((f) =>
+              <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || String(params[f.key])}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
+        {edit && d.status === "run" && <div className="note">running: changes apply to the next run</div>}
+      </div>
+      {!edit && d.job && <JobMini job={d.job} />}
+      <div className="sec acts">
+        {st === "run" && d.job && <button className="btn danger" onClick={() => p.stopJob(d.job!)}>■ Stop</button>}
+        {st === "run" && d.job && <button className="btn" title={`the running job ${d.job}: progress and live log`} onClick={() => go(`#/jobs/${d.job}`)}>Open job ↗</button>}
+        {st !== "run" && st !== "soon" && (
+          <button className={`btn ${st === "stopped" && n.stage === "prediction" ? "primary" : ""}`} disabled={!!miss.length || p.dirty || !!p.runner}
+            title={p.dirty ? "save first" : miss.length ? "needs input" : p.runner ? "the whole flow is running" : ""} onClick={() => p.runStage(sel)}>
+            {st === "stopped" && n.stage === "prediction" ? "▶ Resume" : st === "done" || st === "failed" || st === "stopped" ? "▶ Run again" : "▶ Run this stage"}</button>)}
+        {!edit && <button className="btn" onClick={() => p.setMode("edit")}>✎ Edit</button>}
+        {edit && <button className="btn danger" onClick={() => fx.askDelete(sel)}>Delete stage</button>}
+      </div>
+      {!edit && d.job && st !== "run" && <StageReport stage={n.stage!} job={d.job} status={st} />}
+    </aside>
+  );
+}

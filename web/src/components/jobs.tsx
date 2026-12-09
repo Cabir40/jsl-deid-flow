@@ -1,0 +1,478 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { api, type Job } from "../api";
+import { fmtDur, fmtTime, usePoll } from "../util";
+import { Chart, Pill, ProgressBar, Select, Spark, useApp } from "./ui";
+
+const STEP_NAME: Record<string, string> = { build_pipeline: "pipeline", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import" };
+
+/** masked text: <LABEL> placeholders in blue */
+export function Masked({ text }: { text: string }) {
+  return <>{text.split(/(<[A-Z][A-Z_-]*>)/).map((p, i) => (/^<[A-Z][A-Z_-]*>$/.test(p) ? <span key={i} className="tag">{p}</span> : <Fragment key={i}>{p}</Fragment>))}</>;
+}
+
+function paramText(k: string, v: any): string {
+  if (v == null || v === "") return "—";
+  if (Array.isArray(v)) return v.map((x) => (typeof x === "object" ? x.name ?? JSON.stringify(x) : String(x))).join(", ") || "—";
+  if (typeof v === "object") return v.name ? `${v.kind ? v.kind + " · " : ""}${v.name}` : JSON.stringify(v);
+  return String(v);
+}
+
+export function Params({ params }: { params: any }) {
+  const keys = Object.keys(params || {}).filter((k) => !k.startsWith("_"));
+  if (!keys.length) return null;
+  return <div className="kvl mt">{keys.map((k) => <span key={k}>{k} <b>{paramText(k, params[k])}</b></span>)}</div>;
+}
+
+export function JobsTable({ jobs, sel, onPick, empty = "No jobs yet." }: { jobs: Job[] | null; sel?: string | null; onPick: (name: string) => void; empty?: string }) {
+  if (!jobs) return <div className="empty">loading…</div>;
+  if (!jobs.length) return <div className="empty">{empty}</div>;
+  return (
+    <table>
+      <thead><tr><th>status</th><th>job</th><th>step</th><th>what</th><th>started</th><th>duration</th><th>progress / result</th></tr></thead>
+      <tbody>
+        {jobs.map((j) => (
+          <tr key={j.name} className={`click ${sel === j.name ? "sel" : ""}`} onClick={() => onPick(j.name)}>
+            <td className="nw"><Pill status={j.status} /></td>
+            <td className="mono nw">{j.name}</td>
+            <td className="nw">{STEP_NAME[j.step] || j.step}</td>
+            <td className="mono muted"><div className="ell">{j.label}</div></td>
+            <td className="mono nw">{fmtTime(j.started)}</td>
+            <td className="mono nw">{fmtDur(j.duration)}</td>
+            <td className="mono"><div className={`ell ${j.status === "failed" ? "r" : ""}`} title={j.error || j.result || ""}>
+              {j.status === "failed" ? (j.error || "failed") : j.status === "running" ? (j.progress?.text || "starting…") : (j.result || j.progress?.text || "—")}
+            </div></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+export function JobDetail({ name, lines = 300, extra = true }: { name: string; lines?: number; extra?: boolean }) {
+  const { toast, reloadJobs, go } = useApp();
+  const [job, reload, err] = usePoll(() => api.job(name, lines), 3000, [name, lines]);
+  const logRef = useRef<HTMLPreElement>(null);
+  const stick = useRef(true);
+  useEffect(() => { const el = logRef.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [job?.log]);
+  if (err && !job) return <div className="card"><div className="empty r">{err}</div></div>;
+  if (!job) return <div className="card"><div className="empty">loading…</div></div>;
+  const res = job.resources || [];
+  const last = res[res.length - 1];
+  const stop = () => api.stop(job.name).then(() => { toast(`stopped ${job.name}`); reload(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
+  const m = job.metrics;
+  return (
+    <>
+      <div className="card">
+        <header>
+          <Pill status={job.status} />
+          <span className="t">{job.label || job.name}</span>
+          <span className="spacer" />
+          <span className="m">{fmtDur(job.duration)}</span>
+          {job.status === "running" && <button className="btn danger" onClick={stop}>■ Stop</button>}
+        </header>
+        <div className="body">
+          <div className="kvl">
+            <span>job <b>{job.name}</b></span><span>started <b>{fmtTime(job.started)}</b></span>
+            {job.flow && <span>flow <b className="link" onClick={() => go("#/flow")}>{job.flow.flow}</b></span>}
+            {job.result && <span>result <b>{job.result}</b></span>}
+          </div>
+          <ProgressBar p={job.progress} status={job.status} />
+          {job.error && <div className="errbox">{job.error}</div>}
+          <Params params={job.params} />
+          <div className="charts">
+            <Chart title="job CPU · cores" value={last ? last.job_cores.toFixed(1) : "—"}><Spark pts={res.map((r) => [r.t, r.job_cores])} color="#f2b441" /></Chart>
+            <Chart title="job RAM · GB" value={last ? last.job_ram_gb.toFixed(1) : "—"}><Spark pts={res.map((r) => [r.t, r.job_ram_gb])} color="#5aa9f2" /></Chart>
+            {m && m.loss.length > 1
+              ? <Chart title={`train loss${m.eval_f1.length ? ` · F1 ${m.eval_f1[m.eval_f1.length - 1][1].toFixed(3)}` : ""}`} value={m.loss[m.loss.length - 1][1].toFixed(3)}><Spark pts={m.loss} color="#3fd68f" /></Chart>
+              : m && m.eval_f1.length
+                ? <Chart title="eval token F1" value={m.eval_f1[m.eval_f1.length - 1][1].toFixed(3)}><Spark pts={m.eval_f1} color="#3fd68f" min={Math.min(...m.eval_f1.map((x) => x[1])) - 0.02} max={1} /></Chart>
+                : <Chart title="machine CPU %" value={last ? `${last.cpu_pct.toFixed(0)}%` : "—"}><Spark pts={res.map((r) => [r.t, r.cpu_pct])} color="#a58bf5" max={100} /></Chart>}
+          </div>
+          {!res.length && <div className="note mt">no resource samples for this job (written every 5 s while it runs)</div>}
+        </div>
+      </div>
+      <div className="card mt">
+        <header><span className="t">log</span><span className="m">noise filtered · last {lines} lines</span><span className="spacer" />
+          <a className="link mono" href={`/api/jobs/${encodeURIComponent(job.name)}/log`} target="_blank" rel="noreferrer">full log ↗</a></header>
+        <pre className="log" style={{ maxHeight: 380 }} ref={logRef}
+          onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
+          {job.log || "(no output yet)"}
+        </pre>
+      </div>
+      {extra && job.step === "audit" && job.audit && job.audit.length > 0 && <AuditResults job={job} />}
+      {extra && job.step === "build_pipeline" && job.example && <TeacherExample ex={job.example} />}
+      {extra && job.step === "code_filter" && job.status !== "running" && <CodeFilterResults job={job.name} />}
+      {extra && job.step === "train_bert" && <TrainingResults job={job.name} running={job.status === "running"} />}
+      {extra && job.step === "prediction" && job.params?.mode === "eval" && <EvalResults job={job.name} running={job.status === "running"} />}
+    </>
+  );
+}
+
+function TeacherExample({ ex }: { ex: any }) {
+  return (
+    <div className="card mt">
+      <header><span className="t">example note</span><span className="m">{ex.chunks?.length} chunks{ex.modernbert_chunks != null ? ` · ModernBERT found ${ex.modernbert_chunks}` : ""}</span></header>
+      <div className="body">
+        <div className="mono muted" style={{ marginBottom: 8 }}>{ex.text}</div>
+        <div className="mono" style={{ marginBottom: 10 }}><Masked text={ex.masked || ""} /></div>
+        <table><thead><tr><th>entity</th><th>chunk</th><th>begin</th><th>end</th><th>source</th></tr></thead>
+          <tbody>{(ex.chunks || []).map((c: any, i: number) => <tr key={i}><td className="mono">{c.entity}</td><td className="mono">{c.chunk}</td><td className="mono">{c.begin}</td><td className="mono">{c.end}</td><td className="mono muted">{c.source || ""}</td></tr>)}</tbody></table>
+        {Object.entries(ex.rule_chunks || {}).map(([col, found]: any) => (
+          <div key={col} className="note mt"><b className="mono" style={{ color: "var(--text)" }}>{col}</b> (rule stage) found {found.length} on the example: {found.map((a: any) => `${a.entity} "${a.chunk}"`).join(" · ") || "nothing"}</div>))}
+      </div>
+    </div>
+  );
+}
+
+export function AuditResults({ job }: { job: Job }) {
+  const rows = job.audit || [];
+  const [ds, setDs] = useState<string>(rows[0]?.dataset);
+  const [sel, setSel] = useState(0);
+  const [w] = usePoll(() => (ds ? api.auditWindows(job.name, ds, 0, 500) : Promise.resolve({ total: 0, rows: [] })), 0, [job.name, ds]);
+  const win = w?.rows[sel];
+  return (
+    <>
+      <div className="card mt">
+        <header><span className="t">Audit results</span><span className="m">window {job.params.size} · overlap {job.params.overlap} · threshold {job.params.threshold}</span></header>
+        <table>
+          <thead><tr><th>dataset</th><th>kind</th><th>notes</th><th>flagged notes</th><th>clean</th><th>windows</th><th>flagged windows</th><th>minutes</th></tr></thead>
+          <tbody>{rows.map((r) => (
+            <tr key={r.dataset} className={`click ${ds === r.dataset ? "sel" : ""}`} onClick={() => { setDs(r.dataset); setSel(0); }}>
+              <td className="mono">{r.dataset}</td><td>{r.kind}</td><td className="mono">{r.notes}</td>
+              <td><div className="pct"><div className="bar"><div style={{ width: `${Math.min(100, r["flagged_notes_%"])}%` }} /></div><span className="mono">{r.flagged_notes} · {r["flagged_notes_%"]}%</span></div></td>
+              <td className="mono">{r["clean_notes_%"]}%</td><td className="mono">{r.windows}</td>
+              <td className="mono">{r.flagged_windows} · {r["flagged_windows_%"]}%</td><td className="mono">{r.minutes}</td>
+            </tr>))}</tbody>
+        </table>
+      </div>
+      <div className="grid2e mt">
+        <div className="card">
+          <header><span className="t">Flagged windows · {ds}</span><span className="m">{w ? `${w.total} · highest P(leak) first` : "…"}</span><span className="spacer" />
+            {w && w.total > 0 && <button className="btn small" onClick={() => downloadCsv(`${job.name}_${ds}_flagged_windows.csv`, w.rows)}>⬇ CSV</button>}</header>
+          <div style={{ maxHeight: 520, overflow: "auto" }}>
+            {w && !w.rows.length && <div className="empty g">No flagged window.</div>}
+            {w?.rows.map((r, i) => (
+              <div key={r.i} className={`win ${i === sel ? "sel" : ""}`} onClick={() => setSel(i)}>
+                <div className="p">{r.p_leak.toFixed(2)}<small>#{r.i} · doc {r.doc_id}</small></div>
+                <div className="txt"><Masked text={r.window.replace(/\s+/g, " ")} /></div>
+              </div>))}
+          </div>
+        </div>
+        <div className="card">
+          <header><span className="t">{win ? `Window #${win.i} · doc ${win.doc_id}` : "Window"}</span><span className="m">{win ? `chars ${win.start}–${win.end} · P(leak) ${win.p_leak.toFixed(3)}` : ""}</span></header>
+          {win ? <pre className="log" style={{ maxHeight: 470, fontSize: 12.5, lineHeight: 1.7 }}><Masked text={win.window} /></pre> : <div className="empty">pick a window</div>}
+          {win && <div className="body row" style={{ borderTop: "1px solid var(--line)" }}>
+            <button className="btn" disabled={sel <= 0} onClick={() => setSel(sel - 1)}>◀ prev</button>
+            <button className="btn" disabled={!w || sel >= w.rows.length - 1} onClick={() => setSel(sel + 1)}>next ▶</button>
+            <span className="note">labelled PHI is &lt;LABEL&gt;; look for PHI that is still readable</span>
+          </div>}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function downloadCsv(name: string, rows: any[]) {
+  const cols = ["doc_id", "p_leak", "start", "end", "window"];
+  const q = (v: any) => `"${String(v).replace(/"/g, '""')}"`;
+  const csv = [cols.join(","), ...rows.map((r) => cols.map((c) => q(r[c])).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = name; a.click();
+}
+
+export function PreannotationBrowser() {
+  const { cat } = useApp();
+  const outs = (cat || []).filter((a) => a.kind === "preannotation" && a.source === "app");
+  const [name, setName] = useState<string>("");
+  const pick = name || outs[0]?.ref || "";
+  const [data] = usePoll(() => (pick ? api.preannotation(pick, 0, 200) : Promise.resolve(null as any)), 0, [pick]);
+  const [doc, setDoc] = useState<string | null>(null);
+  const [d] = usePoll(() => (pick && doc ? api.preDoc(pick, doc) : Promise.resolve(null as any)), 0, [pick, doc]);
+  if (!outs.length) return <div className="card mt"><div className="empty">No pre-annotation made by the app yet.</div></div>;
+  return (
+    <div className="card mt">
+      <header><span className="t">Outputs</span><div style={{ width: 260 }}><Select value={pick} options={outs.map((o) => ({ value: o.ref, label: `${o.ref} · ${o.detail}` }))} onChange={(v) => { setName(v); setDoc(null); }} /></div>
+        <span className="m">{data ? `${data.notes} notes · ${data.batches} batches` : ""}</span></header>
+      <div className="grid2e" style={{ padding: 12 }}>
+        <div style={{ maxHeight: 420, overflow: "auto" }}>
+          <table><thead><tr><th>doc</th><th>batch</th><th>length</th><th>chunks</th><th>masked text</th></tr></thead>
+            <tbody>{data?.rows.map((r) => (
+              <tr key={r.doc_id} className={`click ${doc === r.doc_id ? "sel" : ""}`} onClick={() => setDoc(r.doc_id)}>
+                <td className="mono">{r.doc_id}</td><td className="mono">{r.batch}</td><td className="mono">{r.length}</td><td className="mono">{r.chunks}</td>
+                <td className="mono muted"><div className="ell" style={{ maxWidth: 260 }}>{r.masked}</div></td>
+              </tr>))}</tbody></table>
+        </div>
+        <div>
+          {!d && <div className="empty">pick a note</div>}
+          {d && <>
+            <pre className="log" style={{ maxHeight: 200, borderRadius: 5 }}><Masked text={d.masked} /></pre>
+            <div style={{ maxHeight: 210, overflow: "auto", marginTop: 8 }}>
+              <table><thead><tr><th>entity</th><th>chunk</th><th>begin</th><th>end</th><th>conf</th></tr></thead>
+                <tbody>{d.chunks.map((c, i) => <tr key={i}><td className="mono">{c.entity}</td><td className="mono">{c.chunk}</td><td className="mono">{c.begin}</td><td className="mono">{c.end}</td><td className="mono">{c.confidence ? Number(c.confidence).toFixed(2) : ""}</td></tr>)}</tbody></table>
+            </div>
+          </>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function CodeFilterResults({ job }: { job: string }) {
+  const [d] = usePoll(() => api.codes(job), 0, [job]);
+  const [q, setQ] = useState("");
+  if (!d || !d.summary) return null;
+  const S = d.summary;
+  const rows = q ? d.rows.filter((r) => (r.surface + " " + r.label + " " + r.context).toLowerCase().includes(q.toLowerCase())) : d.rows;
+  return (
+    <div className="grid2 mt">
+      <div className="card">
+        <header><span className="t">Codes set to O</span><span className="m">{d.total} in {S.notes_with_codes} of {S.notes} notes · codes_removed.csv</span><span className="spacer" />
+          <input className="in" style={{ width: 180 }} placeholder="filter…" value={q} onChange={(e) => setQ(e.target.value)} /></header>
+        <div style={{ maxHeight: 460, overflow: "auto" }}>
+          {!d.total && <div className="empty g">No code found: the CoNLL has every entity of the input.</div>}
+          <table><tbody>{rows.map((r, i) => (
+            <tr key={i}><td className="mono nw">{r.label}</td><td className="mono nw">{r.surface}</td>
+              <td className="mono muted" style={{ fontSize: 11.5 }}>{r.context}</td><td className="mono dim nw">doc {r.doc_id}</td></tr>))}</tbody></table>
+        </div>
+      </div>
+      <div className="card">
+        <header><span className="t">Labels</span><span className="m">{S.entities_before} → {S.entities_after} entities</span></header>
+        <table><thead><tr><th>label</th><th>before</th><th>codes</th></tr></thead>
+          <tbody>{(S.per_label || []).map((r: any) => <tr key={r.label}><td className="mono">{r.label}</td><td className="mono">{r.before}</td>
+            <td className={`mono ${r.codes ? "y" : "dim"}`}>{r.codes || "—"}</td></tr>)}</tbody></table>
+        <div className="body note">CoNLL: {S.conll}</div>
+      </div>
+      <div style={{ gridColumn: "1 / -1" }}><ConllViewer job={job} codes={d.rows} /></div>
+    </div>
+  );
+}
+
+/** a cleaned CoNLL, note by note: entities highlighted, the codes removed from the note listed */
+export function ConllViewer({ job, codes }: { job: string; codes: { doc_id: string; label: string; surface: string; context: string }[] }) {
+  const [only, setOnly] = useState(false);
+  const [page, setPage] = useState(0);
+  const [doc, setDoc] = useState<string | null>(null);
+  const [list] = usePoll(() => api.conllNotes(job, page * 200, 200, only), 0, [job, page, only]);
+  const [note] = usePoll(() => (doc ? api.conllNote(job, doc) : Promise.resolve(null as any)), 0, [job, doc]);
+  const byDoc = useMemo(() => { const m: Record<string, number> = {}; codes.forEach((c) => { m[c.doc_id] = (m[c.doc_id] || 0) + 1; }); return m; }, [codes]);
+  useEffect(() => { if (!doc && list?.list.length) setDoc(list.list[0].doc_id); }, [list, doc]);
+  const docCodes = codes.filter((c) => c.doc_id === doc);
+  return (
+    <div className="card">
+      <header><span className="t">Cleaned CoNLL</span><span className="m">{list ? `${list.notes} notes · ${(list.size / 2 ** 20).toFixed(1)} MB · ${list.path}` : "…"}</span><span className="spacer" />
+        <label className="mono muted" style={{ display: "flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
+          <input type="checkbox" checked={only} onChange={(e) => { setOnly(e.target.checked); setPage(0); setDoc(null); }} />notes with codes only</label>
+        <a className="btn small" href={api.conllFileUrl(job)} download>⬇ CoNLL</a></header>
+      <div className="grid2" style={{ gridTemplateColumns: "300px minmax(0, 1fr)", gap: 0 }}>
+        <div style={{ maxHeight: 520, overflow: "auto", borderRight: "1px solid var(--line)" }}>
+          <table><thead><tr><th>note</th><th>tokens</th><th>entities</th><th>codes</th></tr></thead>
+            <tbody>{list?.list.map((n) => (
+              <tr key={n.doc_id} className={`click ${doc === n.doc_id ? "sel" : ""}`} onClick={() => setDoc(n.doc_id)}>
+                <td className="mono">{n.doc_id}</td><td className="mono">{n.tokens}</td><td className="mono">{n.entities}</td>
+                <td className={`mono ${byDoc[n.doc_id] ? "y" : "dim"}`}>{byDoc[n.doc_id] || "—"}</td></tr>))}</tbody></table>
+          {list && list.shown > (page + 1) * 200 && <div className="body"><button className="btn small" onClick={() => setPage(page + 1)}>next 200 →</button></div>}
+          {list && page > 0 && <div className="body"><button className="btn small" onClick={() => setPage(page - 1)}>← previous</button></div>}
+          {list && !list.shown && <div className="empty">no notes</div>}
+        </div>
+        <div style={{ maxHeight: 520, overflow: "auto", padding: "10px 14px" }}>
+          {!note ? <div className="empty">pick a note</div> : <>
+            <div className="mono dim" style={{ marginBottom: 8 }}>note {note.doc_id} · {note.sentences.length} sentences · labels as written in the CoNLL</div>
+            <div className="conlltext">{note.sentences.map((s, i) => <p key={i}>{renderTagged(s)}</p>)}</div>
+            {docCodes.length > 0 && <div className="mt"><div className="note">codes set to O in this note:</div>
+              {docCodes.map((c, i) => <div key={i} className="mono" style={{ fontSize: 11.5 }}><span className="y">{c.label}</span> {c.surface} <span className="dim">{c.context}</span></div>)}</div>}
+          </>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** [[word, tag], ...] -> words with BIO entities wrapped and labelled */
+function renderTagged(toks: [string, string][]) {
+  const out: any[] = [];
+  let i = 0;
+  while (i < toks.length) {
+    const [w, t] = toks[i];
+    if (t === "O" || t.length < 3) { out.push(<Fragment key={i}>{w} </Fragment>); i++; continue; }
+    const lab = t.slice(2), words = [w];
+    let j = i + 1;
+    while (j < toks.length && toks[j][1] === "I-" + lab) { words.push(toks[j][0]); j++; }
+    out.push(<Fragment key={i}><span className="ent">{words.join(" ")}<small>{lab}</small></span> </Fragment>);
+    i = j;
+  }
+  return out;
+}
+
+export function TrainingResults({ job, running }: { job: string; running: boolean }) {
+  const [r] = usePoll(() => api.training(job), running ? 5000 : 0, [job, running]);
+  if (!r) return null;
+  const best = r.evals.length ? r.evals.reduce((a, b) => ((b.f1 ?? 0) > (a.f1 ?? 0) ? b : a)) : null;
+  const m = r.meta;
+  const f = (x: number | null | undefined, d = 3) => (x == null ? "—" : x.toFixed(d));
+  return (
+    <>
+      <div className="stats mt">
+        <div className="stat"><div className="k">best dev tok F1</div><div className="v g">{f(m?.best_dev_tok_f1 ?? best?.f1)}</div></div>
+        <div className="stat"><div className="k">precision · recall</div><div className="v" style={{ fontSize: 17, marginTop: 6 }}>{f(best?.p)} · {f(best?.r)}</div></div>
+        <div className="stat"><div className="k">train loss</div><div className="v" style={{ fontSize: 17, marginTop: 6 }}>{f(r.train.train_loss, 4)}</div></div>
+        <div className="stat"><div className="k">data</div><div className="v" style={{ fontSize: 15, marginTop: 7 }}>{m ? `${m.train_docs} notes · ${m.train_windows} windows` : "—"}</div></div>
+        <div className="stat"><div className="k">time</div><div className="v" style={{ fontSize: 17, marginTop: 6 }}>{r.train.runtime_s ? fmtDur(r.train.runtime_s) : running ? "running" : "—"}</div></div>
+      </div>
+      <div className="grid2e">
+        <div className="card">
+          <header><span className="t">Evaluations</span><span className="m">{r.eval_files.length ? `dev split + held-out ${r.eval_files.join(", ")}` : "dev split held out from the training data (no eval CoNLL given)"}</span></header>
+          {!r.evals.length ? <div className="empty">no evaluation yet (one per epoch)</div> :
+            <table><thead><tr><th>epoch</th><th>step</th><th>eval loss</th><th>tok P</th><th>tok R</th><th>tok F1</th></tr></thead>
+              <tbody>{r.evals.map((e) => (
+                <tr key={e.step} className={best && e.step === best.step ? "sel" : ""}><td className="mono">{f(e.epoch, 2)}</td><td className="mono">{e.step}</td><td className="mono">{f(e.loss, 4)}</td>
+                  <td className="mono">{f(e.p)}</td><td className="mono">{f(e.r)}</td><td className={`mono ${best && e.step === best.step ? "g" : ""}`}>{f(e.f1)}</td></tr>))}</tbody></table>}
+          {r.evals.length > 1 && <div className="body"><Chart title="eval token F1 by evaluation" value={f(r.evals[r.evals.length - 1].f1)}>
+            <Spark pts={r.evals.map((e) => [e.step, e.f1 ?? 0] as [number, number])} color="#3fd68f" min={Math.max(0, Math.min(...r.evals.map((e) => e.f1 ?? 0)) - 0.05)} max={1} /></Chart></div>}
+        </div>
+        <div className="card">
+          <header><span className="t">Model</span><span className="m">{r.model.ready ? `${r.model.size_mb} MB · ready` : running ? "being trained" : "not saved"}</span></header>
+          <div className="body">
+            <div className="kv">
+              <span>saved as</span><span>{r.output}</span><span>folder</span><span>{r.model.path}</span>
+              {m && <><span>base</span><span>{m.base}</span><span>train data</span><span>{(m.train || []).join(", ")}</span>
+                <span>epochs · lr · batch</span><span>{m.epochs} · {m.lr} · {m.bs}</span></>}
+            </div>
+            {r.model.entities.length > 0 && <div className="mt"><div className="note">{r.model.entities.length} labels the model predicts:</div>
+              <div className="row" style={{ gap: 4, marginTop: 4 }}>{r.model.entities.map((l) => <span key={l} className={`pill ${r.model.new_labels.includes(l) ? "new" : "done"}`}>{l}</span>)}</div></div>}
+            {r.model.new_labels.length > 0 && <div className="need mt">new labels: {r.model.new_labels.join(", ")}: the base model doesn't have them, so they got new output rows and were learned from this data alone. If they are other names for labels the base has (e.g. NAME = PATIENT / DOCTOR, OTHER_ID = IDNUM), map them before training (01.4.1 LABEL_MAP).</div>}
+            {r.label_map && <div className="mt"><div className="note">label map applied before training:</div>
+              <div className="mono" style={{ fontSize: 12 }}>{Object.entries(r.label_map.map).map(([a, b]) => `${a} → ${b}`).join(" · ")}</div>
+              <div className="note">{r.label_map.files.map((f: any) => `${f.role} ${f.file}: ${f.tags_changed} tags changed`).join(" · ")}</div>
+              {r.label_map.model && <div className="note">model outputs {r.label_map.model.labels_before} → {r.label_map.model.labels_after}
+                {Object.entries(r.label_map.model.merged || {}).map(([t, src]: any) => ` · merged ${src.join(" + ")} → ${t}`).join("")}
+                {Object.entries(r.label_map.model.renamed || {}).map(([a, b]: any) => ` · renamed ${a} → ${b}`).join("")}
+                {(r.label_map.model.dropped || []).length ? ` · dropped ${r.label_map.model.dropped.join(", ")}` : ""}</div>}</div>}
+            {r.model.ready && <div className="note mt">use it: connect it to Build Pipeline (as its ModernBERT model), or as the base of the next training</div>}
+          </div>
+        </div>
+      </div>
+      {r.report.length > 0 && <div className="card mt"><header><span className="t">Per label · held-out eval</span><span className="m">eval_report.md · span level</span></header>
+        <table><thead><tr><th>label</th><th>support</th><th>found</th><th>recall</th><th>precision</th><th>F1</th></tr></thead>
+          <tbody>{r.report.map((x) => <tr key={x.label} className={x.label === "all" ? "sel" : ""}><td className="mono">{x.label}</td><td className="mono">{x.support}</td><td className="mono">{x.found}</td>
+            <td className="mono">{x.r}</td><td className="mono">{x.p}</td><td className="mono">{x.f1}</td></tr>)}</tbody></table></div>}
+      {r.loss.length > 1 && <div className="card mt"><div className="body"><Chart title="train loss by step" value={f(r.loss[r.loss.length - 1][1], 4)}><Spark pts={r.loss} color="#f2b441" /></Chart></div></div>}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- evaluation (notebook 04.5 B.6 / B.7)
+
+const ERR_BG: Record<string, string> = { missed: "rgba(255,135,135,.28)", fp: "rgba(165,216,255,.25)", wrong: "rgba(255,192,120,.28)" };
+const ERR_NAME: Record<string, string> = { missed: "missed PHI", fp: "false positive", wrong: "wrong label" };
+const f3 = (x: number | null | undefined) => (x == null ? "—" : x.toFixed(3));
+const fcls = (x: number | null | undefined) => (x == null ? "dim" : x >= 0.9 ? "g" : x >= 0.7 ? "y" : "r");
+
+/** an evaluation job: scores per dataset and label, the settings, the raw label counts, and every error in its text */
+export function EvalResults({ job, running }: { job: string; running: boolean }) {
+  const [d] = usePoll(() => api.evalReport(job), running ? 5000 : 0, [job, running]);
+  const [k, setK] = useState<number | null>(null);
+  if (!d) return null;
+  if (!d.datasets.length) return <div className="card mt"><div className="empty">{running ? "scores appear for each dataset as soon as it is done" : "no scores (the job ended before the first dataset was done)"}</div></div>;
+  const ds = d.datasets.find((x) => x.k === k) || d.datasets[0];
+  const lm = Object.entries(d.label_map || {});
+  const all = ds.scores[ds.scores.length - 1];
+  return (
+    <>
+      <div className="stats mt">
+        <div className="stat"><div className="k">F1 · all labels</div><div className={`v ${fcls(all.F1)}`}>{f3(all.F1)}</div></div>
+        <div className="stat"><div className="k">precision · recall</div><div className="v" style={{ fontSize: 17, marginTop: 6 }}>{f3(all.P)} · {f3(all.R)}</div></div>
+        <div className="stat"><div className="k">found (masked)</div><div className="v" style={{ fontSize: 17, marginTop: 6 }}>{f3(all.found)}</div></div>
+        <div className="stat"><div className="k">leaked chunks</div><div className={`v ${all.leaked_chunks ? "r" : "g"}`} style={{ fontSize: 17, marginTop: 6 }}>{all.leaked_chunks}<small>of {all.support}</small></div></div>
+        <div className="stat"><div className="k">data · time</div><div className="v" style={{ fontSize: 15, marginTop: 7 }}>{ds.notes} notes · {fmtDur(ds.seconds)}</div></div>
+      </div>
+      {d.datasets.length > 1 && <div className="card mt">
+        <header><span className="t">Datasets</span><span className="m">ALL row of each · click one for its labels and errors</span></header>
+        <table><thead><tr><th>dataset</th><th>notes</th><th>support</th><th>found</th><th>R</th><th>P</th><th>F1</th><th>F1 exact</th><th>leaked chunks</th></tr></thead>
+          <tbody>{d.datasets.map((x) => { const a = x.scores[x.scores.length - 1]; return (
+            <tr key={x.k} className={`click ${x.k === ds.k ? "sel" : ""}`} onClick={() => setK(x.k)}><td className="mono">{x.name}</td><td className="mono">{x.notes}</td>
+              <td className="mono">{a.support}</td><td className="mono">{f3(a.found)}</td><td className="mono">{f3(a.R)}</td><td className="mono">{f3(a.P)}</td>
+              <td className={`mono ${fcls(a.F1)}`}>{f3(a.F1)}</td><td className="mono">{f3(a.F1_exact)}</td><td className={`mono ${a.leaked_chunks ? "r" : "g"}`}>{a.leaked_chunks}</td></tr>); })}</tbody></table>
+      </div>}
+      <div className="card mt">
+        <header><span className="t">Per label · {ds.name}</span><span className="m">{d.pipeline?.name} · span level · {ds.gold_chunks} ground-truth chunks · {ds.pred_chunks} predicted</span></header>
+        <div style={{ overflowX: "auto" }}>
+          <table><thead><tr><th>label</th><th title="ground-truth chunks">support</th><th title="ground-truth chunks touched by any prediction, whatever its label (the text gets masked)">found</th>
+            <th title="same label, any overlap">recall</th><th title="same label, any overlap">precision</th><th>F1</th><th title="same start, end and label">F1 exact</th><th title="predicted chunks">predicted</th>
+            <th title="ground-truth chunks no prediction touches">leaked chunks</th><th title="words of ground-truth chunks with an unmasked letter or digit">leaked tokens</th><th title="ground-truth characters no prediction covers">leaked chars</th></tr></thead>
+            <tbody>{ds.scores.map((r) => (
+              <tr key={r.label} className={r.label === "ALL" ? "sel" : ""}>
+                <td className="mono">{r.label === "ALL" ? "all" : r.label}</td><td className="mono">{r.support}</td><td className="mono">{f3(r.found)}</td><td className="mono">{f3(r.R)}</td>
+                <td className="mono">{f3(r.P)}</td><td className="mono">{f3(r.F1)}</td><td className="mono">{f3(r.F1_exact)}</td><td className="mono">{r.n_pred}</td>
+                <td className={`mono ${r.leaked_chunks ? "r" : "dim"}`}>{r.leaked_chunks}</td><td className="mono">{r.leaked_tokens}</td><td className="mono">{r.leaked_chars}</td></tr>))}</tbody></table>
+        </div>
+        <div className="body note">labels after the map · recall / precision / F1: same label, any overlap · found and leaked: masked or not, whatever the label (04.5 B.6)
+          {ds.text_rebuilt && <> · CoNLL: the pipeline ran on the text rebuilt from its tokens (a space between tokens, a line break between sentences)</>}</div>
+      </div>
+      <div className="grid2e mt">
+        <div className="card">
+          <header><span className="t">Settings</span><span className="m">{d.pipeline?.name} · {d.chunk_col}</span></header>
+          <div className="body">
+            <div className="kv">
+              <span>pipeline</span><span className="mono">{d.pipeline?.name} ({d.pipeline?.kind})</span>
+              <span>label map</span><span>{lm.length ? lm.map(([a, b]) => <span key={a} className="chip" style={{ marginRight: 4, display: "inline-block", marginBottom: 3 }}>{a} → {b}</span>) : <span className="dim">none</span>}</span>
+              <span>ignored</span><span className="mono">{(d.ignore || []).join(", ") || "—"}</span>
+              <span>dataset</span><span className="mono" style={{ wordBreak: "break-all" }}>{ds.kind} · {ds.path}</span>
+              {ds.output && <><span>predictions</span><span className="mono">data/preannotation/{ds.output}</span></>}
+            </div>
+          </div>
+        </div>
+        <div className="card">
+          <header><span className="t">Raw labels · {ds.name}</span><span className="m">chunks per label before the map</span></header>
+          <div style={{ maxHeight: 300, overflow: "auto" }}>
+            <table><thead><tr><th>raw label</th><th>ground truth</th><th>pipeline</th><th>scored as</th></tr></thead>
+              <tbody>{[...new Set([...Object.keys(ds.raw_gold), ...Object.keys(ds.raw_pred)])].sort().map((l) => {
+                const to = (d.ignore || []).includes(l) ? "ignored" : d.label_map?.[l] === "O" ? "not scored" : d.label_map?.[l] || l;
+                return <tr key={l}><td className="mono">{l}</td><td className="mono">{ds.raw_gold[l] ?? <span className="dim">–</span>}</td>
+                  <td className="mono">{ds.raw_pred[l] ?? <span className="dim">–</span>}</td>
+                  <td className={`mono ${to === "ignored" || to === "not scored" ? "dim" : to !== l ? "b" : ""}`}>{to}</td></tr>; })}</tbody></table>
+          </div>
+        </div>
+      </div>
+      <div className="mt"><EvalErrors job={job} ds={ds} /></div>
+    </>
+  );
+}
+
+function EvalErrors({ job, ds }: { job: string; ds: { k: number; name: string; errors: Record<string, number> } }) {
+  const [status, setStatus] = useState("missed");
+  const [label, setLabel] = useState("");
+  const [q, setQ] = useState("");
+  const [page, setPage] = useState(0);
+  const [r] = usePoll(() => api.evalErrors(job, ds.k, { status, label, q, offset: page * 200, limit: 200 }), 0, [job, ds.k, status, label, q, page]);
+  const labels = Object.keys(r?.counts.label || {}).sort();
+  return (
+    <div className="card">
+      <header><span className="t">Errors · {ds.name}</span>
+        <span className="seg">{["missed", "fp", "wrong", ""].map((s) => (
+          <a key={s || "all"} className={status === s ? "on" : ""} onClick={() => { setStatus(s); setPage(0); }}>
+            {s ? ERR_NAME[s] : "all"} {s ? ds.errors[s] ?? 0 : Object.values(ds.errors).reduce((a, b) => a + b, 0)}</a>))}</span>
+        <span className="spacer" />
+        <select className="in" style={{ width: 150 }} value={label} onChange={(e) => { setLabel(e.target.value); setPage(0); }}>
+          <option value="">every label</option>{labels.map((l) => <option key={l} value={l}>{l} ({r?.counts.label[l]})</option>)}</select>
+        <input className="in" style={{ width: 160 }} placeholder="text or note id…" value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} />
+        <a className="btn small" href={api.evalErrorsCsvUrl(job, ds.k)} download>⬇ errors.csv</a></header>
+      <div style={{ maxHeight: 520, overflow: "auto" }}>
+        {r && !r.total && <div className="empty g">none{status ? ` (${ERR_NAME[status]})` : ""}</div>}
+        <table><tbody>{(r?.rows || []).map((e, i) => (
+          <tr key={i}>
+            <td className="nw"><span className="pill" style={{ background: ERR_BG[e.status], color: "var(--text)" }}>{ERR_NAME[e.status]}</span></td>
+            <td className="mono nw" title={e.raw_label !== e.label ? `raw label ${e.raw_label}` : undefined}>{e.label}{e.raw_label !== e.label && <span className="dim"> ({e.raw_label})</span>}</td>
+            <td className="mono" style={{ fontSize: 11.5 }}><span className="muted">{e.left.replace(/\n/g, "⏎")}</span>
+              <span style={{ background: ERR_BG[e.status], borderRadius: 3, padding: "0 2px" }}>{e.text.replace(/\n/g, "⏎")}</span>
+              <span className="muted">{e.right.replace(/\n/g, "⏎")}</span>
+              {e.other && <div className="dim" style={{ fontSize: 11 }}>ground truth here: {e.other}</div>}</td>
+            <td className="mono dim nw">{e.source}</td>
+            <td className="mono dim nw">doc {e.doc_id}</td></tr>))}</tbody></table>
+        {r && r.total > (page + 1) * 200 && <div className="body"><button className="btn small" onClick={() => setPage(page + 1)}>next 200 → ({r.total} in all)</button></div>}
+        {page > 0 && <div className="body"><button className="btn small" onClick={() => setPage(page - 1)}>← previous</button></div>}
+      </div>
+      <div className="body note">missed = a ground-truth chunk no prediction touches (stays unmasked) · false positive = a prediction with no ground truth under it · wrong label = it overlaps ground truth of other labels only (04.5 B.7)</div>
+    </div>
+  );
+}
