@@ -8,11 +8,14 @@ services:
     image: jsl-deid-flow:latest
     ports:
       - "127.0.0.1:${DEIDFLOW_PORT:-8501}:8501"   # this machine only (DEIDFLOW_PORT=8502 for another port); reach it by SSH tunnel
+      - "127.0.0.1:${JUPYTER_PORT:-8888}:8888"    # JupyterLab (token in the volume's secrets/jupyter_token; JUPYTER=0: off)
     volumes:
       - deidflow-data:/data           # config.yaml, models/, data/, runs/, flows/, secrets/, cache/
       # - /mnt/data:/mnt/data:ro      # data already on the machine: then "Path on this machine" in the app
     environment:
       JSL_LICENSE_FILE: /run/secrets/jsl_license
+      JUPYTER: ${JUPYTER:-1}
+      JUPYTER_PUBLIC_PORT: ${JUPYTER_PORT:-8888}   # the host port, for the app's "Open in JupyterLab" links
     secrets: [jsl_license]
     shm_size: 2gb
     restart: unless-stopped

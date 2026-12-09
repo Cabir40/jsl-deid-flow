@@ -242,7 +242,7 @@ def run_stage(cfg: dict, name: str, nid: str, existing: str | None = None) -> Pa
                 a["path"] = str(LB_.mapped_path(cfg, Path(a["path"]), a["label_map"]))
     step, params, label = S.build(cfg, node["stage"], inputs, node.get("params") or {})
     params["_flow"] = {"flow": name, "node": nid}
-    if existing and step == "prediction":               # its outputs hold saved batches: continue (default) | replace
+    if existing and step in ("prediction", "split_data"):   # outputs that exist: continue (Prediction) | replace
         params["existing"] = existing
         label += " · replace" if existing == "replace" else ""
     job = J.start(cfg, step, params, f"{name} · {node['name']} · {label}")

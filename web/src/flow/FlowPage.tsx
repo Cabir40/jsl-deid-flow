@@ -10,9 +10,11 @@ import { InfoPanel } from "../components/info";
 import { DataViewer, VIEWABLE } from "../components/dataview";
 import { RulePicker, RuleSetSelect } from "../components/rules";
 import { UploadButton, UPLOADABLE } from "../components/upload";
+import { NotebookDialog } from "../components/notebook";
+import { ColumnSelect } from "../components/columns";
 import { TrainMapPanel } from "./TrainMapPanel";
 import { Modal, NumIn, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
-import { connectionProblem, defaults, FIELDS, fieldHelp, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown } from "../stages";
+import { connectionProblem, defaults, FIELDS, fieldHelp, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown, splitOutputs } from "../stages";
 import { fmtDur, fmtTime, uid, usePoll } from "../util";
 
 type Mode = "monitor" | "edit";
@@ -49,7 +51,7 @@ function StageNode({ id }: NodeProps) {
   const c = 2 * Math.PI * 13;
   return (
     <div className={`fnode stage ${status} ${fx.sel === id ? "sel" : ""}`} title={d.error || undefined}>
-      <Handle type="target" position={Position.Left} />
+      <Dots side="in" pill />
       {status === "run"
         ? <svg className="ring" viewBox="0 0 32 32"><circle cx="16" cy="16" r="13" fill="#11161d" stroke="#2a2414" strokeWidth="4" />
           <circle cx="16" cy="16" r="13" fill="none" stroke="#f2b441" strokeWidth="4" strokeLinecap="round" strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 16 16)" />
@@ -58,7 +60,7 @@ function StageNode({ id }: NodeProps) {
       <div className="t">{def.name}</div>
       <div className="s">{sub}</div>
       {badge}
-      {spec?.out && <Handle type="source" position={Position.Right} />}
+      {(spec?.out || def.stage === "split_data") && <Dots side="out" pill />}
       <span className="xdel nodrag" title="delete" onClick={(e) => { e.stopPropagation(); fx.askDelete(id); }}>✕</span>
     </div>
   );
@@ -75,11 +77,11 @@ function DataNode({ id }: NodeProps) {
     state === "partial" ? `partial · ${d?.detail || ""}` : (d?.detail || KIND_LABEL[def.kind!]);
   return (
     <div className={`fnode data ${state} ${fx.sel === id ? "sel" : ""}`} title={d?.path || undefined}>
-      {PRODUCED.has(def.kind!) && <Handle type="target" position={Position.Left} />}
+      {PRODUCED.has(def.kind!) && <Dots side="in" />}
       <div className="ic" style={{ background: KIND_BG[def.kind!], color: KIND_COLOR[def.kind!] }}>{KIND_IC[def.kind!]}</div>
       <div className="t">{def.ref || "(pick one)"}</div>
       <div className="s">{sub}</div>
-      <Handle type="source" position={Position.Right} />
+      <Dots side="out" />
       <span className="xdel nodrag" title="remove" onClick={(e) => { e.stopPropagation(); fx.askDelete(id); }}>✕</span>
     </div>
   );
@@ -95,6 +97,28 @@ function downstream(from: string, edges: { source: string; target: string }[]): 
     for (const e of edges) if (e.source === n && !seen.has(e.target)) { seen.add(e.target); todo.push(e.target); }
   }
   return seen;
+}
+
+/** a box's connection dots for one side: inputs = the left middle + the top and bottom edge 15 % in from the left corner;
+ * outputs = the right middle + the top and bottom edge 15 % in from the right corner (ids in-t / in-m / in-b, out-t / ...);
+ * each line uses the pair that faces the other box (edgeDots) */
+function Dots({ side }: { side: "in" | "out"; pill?: boolean }) {
+  const type = side === "in" ? "target" : "source", x = side === "in" ? "15%" : "85%";
+  return <>
+    <Handle id={`${side}-t`} type={type} position={Position.Top} className="corner" style={{ left: x }} />
+    <Handle id={`${side}-m`} type={type} position={side === "in" ? Position.Left : Position.Right} />
+    <Handle id={`${side}-b`} type={type} position={Position.Bottom} className="corner" style={{ left: x }} />
+  </>;
+}
+
+/** which dots a line uses: the target box below the source -> the source's bottom edge to the target's top edge; above ->
+ * top edge to bottom edge; side by side (they overlap in height) -> right middle to left middle */
+function edgeDots(s?: Node, t?: Node): { sourceHandle: string; targetHandle: string } {
+  if (!s || !t) return { sourceHandle: "out-m", targetHandle: "in-m" };
+  const sh = s.measured?.height ?? 52, th = t.measured?.height ?? 52;
+  if (t.position.y > s.position.y + sh) return { sourceHandle: "out-b", targetHandle: "in-t" };
+  if (t.position.y + th < s.position.y) return { sourceHandle: "out-t", targetHandle: "in-b" };
+  return { sourceHandle: "out-m", targetHandle: "in-m" };
 }
 
 const toEdge = (e: FlowEdge): Edge => ({ id: `${e.from}__${e.to}`, source: e.from, target: e.to, data: { role: e.role }, label: e.role === "eval" ? "eval" : undefined } as any);
@@ -144,6 +168,35 @@ function FlowEditor({ edit }: { edit: boolean }) {
     setEdges(v.flow.edges.map((e) => toEdge(e)));
     setDerived(v.derived); setPlan(v.plan); setRunner(v.runner); setSavedAt(v.flow.saved); setDirty(false);
   }, [setNodes, setEdges]);
+  // a stage saved with none of its settings (added by a page that didn't know the stage yet): its defaults
+  useEffect(() => {
+    if (!cfg) return;
+    const fill: Record<string, FlowNode> = {}, names: string[] = [];
+    for (const d of Object.values(defs)) {
+      const keys = d.type === "stage" ? (FIELDS[d.stage!] || []).map((f) => f.key).filter((k) => k !== "output") : [];
+      const p_ = d.params || {};
+      if (keys.length && keys.every((k) => p_[k] === undefined)) {
+        fill[d.id] = { ...d, params: { ...defaults(d.stage!, cfg), ...Object.fromEntries(Object.entries(p_).filter(([, v]) => v !== "" && v != null)) } };
+        names.push(d.name || d.stage!);
+      }
+    }
+    // a Prediction's older "ignored labels" setting (it had a fixed default list): those labels become O (not scored) in
+    // its label map, which is now the one way to leave a label out of the scores
+    const moved: string[] = [];
+    for (const d of Object.values(defs)) {
+      const ig = d.type === "stage" && d.stage === "prediction" ? d.params?.ignore : undefined;
+      if (ig === undefined) continue;
+      const labels = (Array.isArray(ig) ? ig : String(ig).split(",")).map((x) => String(x).trim()).filter(Boolean);
+      const base = fill[d.id] || d, { ignore: _drop, ...rest } = base.params || {};
+      fill[d.id] = { ...base, params: { ...rest, ...(labels.length ? { label_map: { ...Object.fromEntries(labels.map((l) => [l, "O"])), ...(rest.label_map || {}) } } : {}) } };
+      if (labels.length) moved.push(`${d.name}: ${labels.join(", ")}`);
+      else if (!names.includes(d.name || "")) names.push(d.name || d.stage!);
+    }
+    if (!names.length && !moved.length) return;
+    setDefs((ds) => ({ ...ds, ...fill })); setDirty(true);
+    if (names.length) toast(`${names.join(", ")}: settings updated · Save to keep them`);
+    if (moved.length) toast(`ignored labels → "O (not scored)" in the label map (change them there): ${moved.join(" · ")} · Save to keep it`);
+  }, [cfg, defs]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!name) return;
@@ -283,26 +336,42 @@ function FlowEditor({ edit }: { edit: boolean }) {
     const nd: Record<string, FlowNode> = { ...cur.defs };
     const addN: Node[] = [], addE: Edge[] = [], drop: string[] = [], said: string[] = [];
     for (const st of Object.values(cur.defs)) {
-      if (st.type !== "stage" || st.stage !== "prediction") continue;
+      if (st.type !== "stage" || (st.stage !== "prediction" && st.stage !== "split_data")) continue;
       const p_ = st.params || {}, out = String(p_.output || "");
-      const refs = cur.edges.filter((e) => e.target === st.id && cur.defs[e.source]?.type === "data" && PREDICTION_INPUTS.includes(cur.defs[e.source]?.kind || ""))
-        .map((e) => cur.defs[e.source].ref || "");
-      const sig = JSON.stringify([out, refs, p_.split || "all"]), prev = preSig.current[st.id];
+      const ins_ = cur.edges.filter((e) => e.target === st.id && cur.defs[e.source]?.type === "data" && PREDICTION_INPUTS.includes(cur.defs[e.source]?.kind || ""));
+      const refs = ins_.map((e) => cur.defs[e.source].ref || "");
+      const pipes = cur.edges.filter((e) => e.target === st.id && ["pipeline", "base_pipeline"].includes(cur.defs[e.source]?.kind || "")).map((e) => cur.defs[e.source].ref || "");
+      // Prediction: pre-annotations named after its save as and datasets; Data splitter: <out>_train / _test (/ _dev), the input's kind
+      const split = st.stage === "split_data", kind = split ? cur.defs[ins_[0]?.source]?.kind : "preannotation";
+      const dev = Number(p_.dev_pct) > 0;
+      let out_ = out;
+      if (split && !out_.trim() && kind && refs[0]) {                        // the splitter's save as, if empty: <input>_split
+        out_ = `${refs[0]}_split`;
+        nd[st.id] = { ...nd[st.id], params: { ...p_, output: out_ } };
+        said.push(`${st.name}: save as ${out_}`);
+      }
+      const sig = JSON.stringify(split ? [out_, kind, dev] : [out, refs, p_.split || "all", pipes.length > 1 ? pipes : []]), prev = preSig.current[st.id];
       preSig.current[st.id] = sig;
-      if (prev === undefined || prev === sig) continue;                    // first look, or nothing that decides its outputs changed
-      if (refs.length > 1 && refs.some((r) => !r)) continue;               // a dataset not picked yet
-      const want = predictionOutputs(out, refs, p_.split).flat();
+      const none = split && kind && !cur.edges.some((e) => e.source === st.id && cur.defs[e.target]?.type === "data");
+      if (!none && (prev === undefined || prev === sig)) continue;         // first look, or nothing that decides its outputs changed
+      if (!split && ((refs.length > 1 && refs.some((r) => !r)) || (pipes.length > 1 && pipes.some((r) => !r)))) continue;   // one not picked yet
+      if (split && !kind) continue;                                        // no input yet: its kind decides the outputs'
+      const want = split ? Object.values(splitOutputs(out_, dev)) : predictionOutputs(out, refs, p_.split, pipes.length > 1 ? pipes : undefined).flat();
       const have = cur.edges.filter((e) => e.source === st.id && cur.defs[e.target]?.type === "data").map((e) => e.target);
       const used = new Set<string>(), free: string[] = [];
-      for (const id of have) { const r = nd[id].ref || ""; if (want.includes(r) && !used.has(r)) used.add(r); else free.push(id); }
+      for (const id of have) {
+        const r = nd[id].ref || "";
+        if (nd[id].kind !== kind) { free.push(id); continue; }             // another kind (the splitter's input changed): replaced
+        if (want.includes(r) && !used.has(r)) used.add(r); else free.push(id);
+      }
       const need = want.filter((w) => !used.has(w));
       if (!need.length && !free.length) continue;
-      need.forEach((w, i) => { if (i < free.length) nd[free[i]] = { ...nd[free[i]], ref: w }; });
+      need.forEach((w, i) => { if (i < free.length) nd[free[i]] = { ...nd[free[i]], ref: w, kind, source: "app" }; });
       const pos = cur.nodes.find((n) => n.id === st.id)?.position || { x: 0, y: 0 };
       const last = cur.nodes.find((n) => n.id === have[have.length - 1])?.position;
       need.slice(free.length).forEach((w, i) => {
         const nid = uid("d");
-        nd[nid] = { id: nid, x: 0, y: 0, type: "data", kind: "preannotation", source: "app", ref: w };
+        nd[nid] = { id: nid, x: 0, y: 0, type: "data", kind: kind!, source: "app", ref: w };
         addN.push({ id: nid, type: "data", position: last ? { x: last.x, y: last.y + 90 * (i + 1) } : { x: pos.x + 220, y: pos.y + 90 * i }, data: {} });
         addE.push(toEdge({ from: st.id, to: nid }));
       });
@@ -320,10 +389,9 @@ function FlowEditor({ edit }: { edit: boolean }) {
   const updateDef = (id: string, patch: Partial<FlowNode>, tag?: string) => {
     pushHist(tag || `${id}:${Object.keys(patch).join(",")}`);
     const curDef = S.current.defs[id];
-    if (curDef?.type === "stage" && curDef.stage === "prediction" && patch.params) {
+    if (curDef?.type === "stage" && (curDef.stage === "prediction" || curDef.stage === "split_data") && patch.params) {
       const np = { ...patch.params };
       if (np.split === "test_train" && (np.test_size === undefined || np.test_size === "")) np.test_size = cfg?.split?.test_size ?? 0.25;
-      if (np.mode === "eval" && np.ignore === undefined && cfg) np.ignore = FIELDS.prediction.find((f) => f.key === "ignore")!.def(cfg);   // older stages
       setDefs((ds) => ({ ...ds, [id]: { ...ds[id], ...patch, params: np } }));   // its output boxes: reconcilePreOutputs
       setDirty(true);
       return;
@@ -343,10 +411,10 @@ function FlowEditor({ edit }: { edit: boolean }) {
     setDirty(true);
   };
   const disconnect = (edgeId: string) => { pushHist(); setEdges((es) => es.filter((e) => e.id !== edgeId)); setDirty(true); };
-  // CoNLL into a training stage: the first one is train data, later ones eval (switch it in the inspector)
+  // CoNLL / pre-annotation into a training stage: the first one is train data, later ones eval (switch it in the inspector)
   const roleFor = (kind: string | undefined, dst: FlowNode) =>
-    dst.stage === "train_bert" && kind === "conll"
-      ? (edges.some((e) => e.target === dst.id && defs[e.source]?.kind === "conll" && ((e.data as any)?.role || "train") === "train") ? "eval" : "train")
+    dst.stage === "train_bert" && TRAIN_DATA.includes(kind || "")
+      ? (edges.some((e) => e.target === dst.id && TRAIN_DATA.includes(defs[e.source]?.kind || "") && ((e.data as any)?.role || "train") === "train") ? "eval" : "train")
       : undefined;
   // stage -> stage: through the first stage's output (the one it already has, or a new output node)
   const connectThroughOutput = (src: FlowNode, dst: FlowNode) => {
@@ -459,6 +527,18 @@ function FlowEditor({ edit }: { edit: boolean }) {
     // Prediction: outputs that hold saved batches -> continue them, or replace them (Resume of a stopped run: continue)
     const status = derived[id]?.status;
     const have = Object.keys(producer).filter((o) => producer[o] === id && derived[o]?.exists);
+    if (!existing && defs[id]?.stage === "split_data" && have.length && defs[id]?.params?.existing !== "replace") {
+      const names = have.map((o) => defs[o]?.ref || o);
+      setModal(
+        <Modal title={`${names.join(", ")} already exist${names.length === 1 ? "s" : ""}`} onClose={() => setModal(null)}
+          actions={<><button className="btn" onClick={() => setModal(null)}>Cancel</button>
+            <button className="btn primary" onClick={() => { setModal(null); runStage(id, "replace"); }}>Replace them</button></>}>
+          <ul>{have.map((o) => <li key={o}>{defs[o]?.ref} · {derived[o]?.detail || "on disk"}</li>)}</ul>
+          <div><b>Replace</b>: split again with the settings as they are now and write these parts over the old ones.
+            To keep them, change the stage's "save as" instead.</div>
+        </Modal>);
+      return;
+    }
     if (!existing && defs[id]?.stage === "prediction" && have.length && status !== "stopped") {
       const names = have.map((o) => defs[o]?.ref || o), go_ = (x: "continue" | "replace") => { setModal(null); runStage(id, x); };
       setModal(
@@ -516,16 +596,17 @@ function FlowEditor({ edit }: { edit: boolean }) {
   }, [dirty]);
 
   // ------------------------------------------------ view
+  const byId = useMemo(() => Object.fromEntries(nodes.map((n) => [n.id, n])), [nodes]);
   const viewEdges = useMemo(() => edges.map((e) => {
     const live = derived[e.source]?.status === "run" || derived[e.target]?.status === "run";
     const ts = derived[e.target]?.status, planned = !live && (ts === "notrun" || ts === "new" || derived[e.target]?.state === "planned" || !derived[e.target]);
     const hl = sel && (e.source === sel || e.target === sel);
     return {
-      ...e, animated: live,
+      ...e, ...edgeDots(byId[e.source], byId[e.target]), animated: live,
       style: { stroke: live ? "#f2b441" : hl ? "#8193ad" : planned ? "#2f3a4a" : "#3a475a", strokeWidth: hl ? 2.2 : 1.6, strokeDasharray: planned && !live ? "4 5" : undefined },
       labelBgPadding: [4, 2] as [number, number], labelBgBorderRadius: 3,
     };
-  }), [edges, derived, sel]);
+  }), [edges, derived, sel, byId]);
   const stageIds = Object.values(defs).filter((d) => d.type === "stage").map((d) => d.id);
   const fx: FlowCtxT = { defs, derived, mode, sel, cfg, missing, producer, askDelete };
   const count = (st: string) => stageIds.filter((id) => stageStatus(fx, id) === st).length;
@@ -552,6 +633,8 @@ function FlowEditor({ edit }: { edit: boolean }) {
             <a className={`edit ${mode === "edit" ? "on" : ""}`} onClick={() => setMode("edit")}>✎ Edit</a></div>
           {dirty && <span className="dirty">● unsaved changes</span>}
           <span className="spacer" />
+          <button className="btn" style={{ marginRight: 22 }} title="a Jupyter notebook of this flow: the same stages, code and settings" onClick={() => setModal(
+            <NotebookDialog flow={name} dirty={dirty} onClose={() => setModal(null)} />)}>📓 Notebook</button>
           {mode === "edit" && <>
             <button className="btn" onClick={autoLayout}>Auto-layout</button>
             <button className="btn" disabled={!histN} onClick={undo}>↶ Undo</button>
@@ -585,7 +668,8 @@ function FlowEditor({ edit }: { edit: boolean }) {
         </div>
         <Inspector name={name} sel={sel} mode={mode} defs={defs} edges={edges} derived={derived} plan={plan} runner={runner} savedAt={savedAt} dirty={dirty}
           fx={fx} setSel={setSel} setMode={setMode} updateDef={updateDef} setRole={setRole} disconnect={disconnect}
-          runStage={runStage} stopJob={stopJob} showYaml={showYaml} addInput={addInput} connectInput={connectInput} moveMap={moveMap} />
+          runStage={runStage} stopJob={stopJob} showYaml={showYaml} addInput={addInput} connectInput={connectInput} moveMap={moveMap}
+          save={save} reloadFlow={() => api.flow(name).then((v) => { preSig.current = {}; applyView(v); }).catch((e) => toast(e.message, "err"))} />
       </div>
       {modal}
     </FlowCtx.Provider>
@@ -623,24 +707,71 @@ interface InspProps {
   updateDef: (id: string, p: Partial<FlowNode>, tag?: string) => void; setRole: (edgeId: string, role: string) => void; disconnect: (edgeId: string) => void;
   runStage: (id: string) => void; stopJob: (job: string) => void; showYaml: () => void;
   addInput: (kind: string, stageId: string, role?: string | null) => void; connectInput: (dataId: string, stageId: string, role?: string | null) => void;
-  moveMap: (dataId: string) => void;
+  moveMap: (dataId: string) => void; reloadFlow: () => void; save: () => void;
+}
+
+/** the inspector's ✎ Edit (in Monitor mode) and Save, at its top and at its bottom (then ▶ Run / the box's other buttons) */
+function SaveEdit({ p }: { p: InspProps }) {
+  return <>
+    {p.mode !== "edit" && <button className="btn" onClick={() => p.setMode("edit")}>✎ Edit</button>}
+    <button className={`btn ${p.dirty ? "blue" : ""}`} disabled={!p.dirty} title={p.dirty ? `save flows/${p.name}.yaml` : "no unsaved changes"} onClick={p.save}>Save</button>
+  </>;
+}
+
+/** a data box's name: renames its file / folder, its library entry, and the boxes that use it in every flow (server/rename.py) */
+function RenameBox({ node, maker, origin, dirty, onDone }: { node: FlowNode; maker?: string; origin?: string; dirty: boolean; onDone: () => void }) {
+  const { toast, reloadCat } = useApp();
+  const [nm, setNm] = useState(node.ref || "");
+  useEffect(() => setNm(node.ref || ""), [node.ref]);
+  const blocked = node.kind === "base_pipeline" ? "a JSL pretrained pipeline keeps its name"
+    : node.kind === "rule_based" ? "rule sets keep their names (Rule-based models page)"
+      : node.source !== "app" && origin === "config" ? "an entry of config.yaml: rename it on the Config page" : null;
+  const b = { kind: node.kind!, ref: node.ref!, source: node.source || "config", new: nm.trim() };
+  const go_ = () => api.rename({ ...b, dry: true }).then((pl) => {
+    const lines = [
+      pl.move ? `• ${pl.move[0]}\n   → ${pl.move[1]}` : "• not on disk yet: only the name",
+      ...(pl.library ? ["• its library entry"] : []),
+      ...pl.flows.map((f) => `• flow ${f.flow}: ${f.boxes} box${f.boxes > 1 ? "es" : ""}${f.save_as.length ? ` · ${f.save_as.join(", ")}'s save as` : ""}`),
+      ...pl.relink.map((r) => `• pipeline ${r.pipeline}: its ModernBERT stage is pointed at the new folder`)];
+    if (!confirm(`Rename ${pl.old} → ${pl.new}?\n\n${lines.join("\n")}\n\nJobs that ran before keep the old path in their record; notebooks made before need to be made again.`)) return;
+    return api.rename(b).then(() => { toast(`renamed ${pl.old} → ${pl.new}`, "ok"); reloadCat(); onDone(); });
+  }).catch((e) => toast(e.message, "err"));
+  const same = !nm.trim() || nm.trim() === node.ref;
+  return (
+    <div className="sec"><div className="field"><label>name</label>
+      <div className="row" style={{ gap: 6 }}><div style={{ flex: 1 }}><TextIn value={nm} onChange={setNm} /></div>
+        <button className="btn" disabled={same || dirty || !!blocked} onClick={go_}>Rename</button></div>
+      <div className="help">{blocked || (dirty && !same ? "save the flow first" : `renames its file / folder and the boxes that use it, in every flow${maker ? `, and ${maker}'s save as` : ""}`)}</div>
+    </div></div>
+  );
 }
 
 /** the stage's job: CPU / RAM and its log; while it runs a longer live log (+ the progress bar when the inspector has none) */
 /** Train ModernBERT: how much of a CoNLL input to use (a random part, the same each run), next to the file's size */
-function UseRow({ node, value, edit, onChange }: { node: FlowNode; value: string; edit: boolean; onChange: (v: string) => void }) {
-  const [inf] = usePoll(() => api.info("conll", node.ref!, node.source || "config"), 0, [node.ref, node.source]);
-  const num = (k: string) => Number((inf?.facts.find((f) => f[0] === k)?.[1] || "").replace(/,/g, "")) || 0;
-  const notes = num("notes"), sents = num("sentences");
-  const unit = notes >= 2 ? "notes" : "sentences", total = notes >= 2 ? notes : sents;   // as the job: a 1-note file by sentence
+function UseRow({ node, value, edit, onChange, predict, nSample }: { node: FlowNode; value: string; edit: boolean; onChange: (v: string) => void; predict?: boolean; nSample?: number }) {
+  // predict: a Prediction's dataset (notes: every row; CoNLL: its notes; pre-annotation: each text once), sampled before the split;
+  // else a training input (CoNLL: by note, or by sentence when it holds one note; pre-annotation: made a CoNLL first)
+  const kind = node.kind, pre = kind === "preannotation";
+  const [inf] = usePoll(() => api.info(kind!, node.ref!, node.source || "config"), 0, [kind, node.ref, node.source]);
+  const fact = (k: string) => inf?.facts.find((f) => f[0] === k)?.[1] || "";
+  const num = (s_: string | undefined) => Number((s_ || "").replace(/,/g, "")) || 0;
+  const rows = num(fact("notes (rows)").split(" ")[0]), uniq = num(/([\d,]+) unique texts/.exec(fact("notes (rows)"))?.[1]);
+  const notes = kind === "notes" ? rows : pre ? (uniq || rows) : num(fact("notes")), sents = kind === "conll" ? num(fact("sentences")) : 0;
+  const bySent = !predict && kind === "conll" && notes < 2;              // training: a 1-note CoNLL is sampled by sentence
+  const unit = bySent ? "sentences" : "notes", total = bySent ? sents : notes;
   const v = value.trim().toLowerCase(), m = /^(\d+(?:\.\d+)?)\s*%$|^(\d+)$/.exec(v);
   const bad = !!v && v !== "all" && (!m || (m[1] != null ? !(+m[1] > 0 && +m[1] <= 100) : +m[2] < 1));
   const k = !m || !total ? null : m[1] != null ? Math.max(1, Math.round((total * +m[1]) / 100)) : Math.min(+m[2], total);
-  const size = inf ? `${notes.toLocaleString()} notes · ${sents.toLocaleString()} sentences` : "…";
+  const size = !inf ? "…" : `${notes.toLocaleString()} notes` + (kind === "conll" ? ` · ${sents.toLocaleString()} sentences`
+    : pre ? (predict ? " (each text once)" : " · made a CoNLL when training starts") : "");
+  const ns = predict && !v && nSample && nSample > 0 && total ? Math.min(nSample, total) : null;   // empty: the stage's N sample applies
   const say = bad ? "a share like 25% or a number of notes like 300"
-    : k != null && k < total ? `→ ${k.toLocaleString()} of ${total.toLocaleString()} ${unit}` : `all · ${size}`;
+    : ns != null && ns < total ? `→ ${ns.toLocaleString()} of ${total.toLocaleString()} notes (the stage's N sample), before the split`
+      : k != null && k < total ? `→ ${k.toLocaleString()} of ${total.toLocaleString()} ${unit}${predict ? ", before the split" : ""}` : `all · ${size}`;
+  const what = predict ? "dataset (taken before the test / train split)"
+    : pre ? "pre-annotation (of the CoNLL made from it: repeated texts dropped, clinical codes set to O, as the Code filter stage does)" : "CoNLL";
   return (
-    <div className="userow" title="a random part of this CoNLL, the same each run (the stage's seed); empty / all / 100% = the whole file">
+    <div className="userow" title={`a random part of this ${what}, the same each run; empty / all / 100% = all of it`}>
       <span>use</span>
       {edit ? <input className={`in ${bad ? "bad" : ""}`} value={value} placeholder="all" onChange={(e) => onChange(e.target.value)} />
         : <b>{value || "all"}</b>}
@@ -649,7 +780,8 @@ function UseRow({ node, value, edit, onChange }: { node: FlowNode; value: string
   );
 }
 
-const INSP_W = 420;                                               // the inspector's default width (px)
+const INSP_W = 420;
+const TRAIN_DATA = ["conll", "preannotation"];                    // Train ModernBERT's data inputs (a pre-annotation is made a CoNLL)                                               // the inspector's default width (px)
 
 function JobMini({ job, running, progress }: { job: string; running?: boolean; progress?: Derived["progress"] }) {
   const { go } = useApp();
@@ -678,7 +810,7 @@ function StageReport({ stage, job, status }: { stage: string; job: string; statu
   const [tr] = usePoll(() => (stage === "train_bert" && status === "done" ? api.training(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
   const [ev] = usePoll(() => (stage === "prediction" && status !== "run" ? api.evalReport(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
   const label = ev?.datasets?.length ? "Open evaluation report →" : { audit: "Open audit report →", code_filter: "Open code filter report →", train_bert: "Open training report →",
-    build_pipeline: "Open pipeline report →", prediction: "Open prediction job →", rule_based: "Open rule-based model job →" }[stage] || "Open job →";
+    build_pipeline: "Open pipeline report →", prediction: "Open prediction job →", rule_based: "Open rule-based model job →", split_data: "Open split job →" }[stage] || "Open job →";
   const f3 = (x: number | null | undefined) => (x == null ? "—" : x.toFixed(3));
   const S = cf?.summary;
   const best = tr?.evals?.length ? tr.evals.reduce((a: any, b: any) => ((b.f1 ?? 0) > (a.f1 ?? 0) ? b : a)) : null;
@@ -695,9 +827,9 @@ function StageReport({ stage, job, status }: { stage: string; job: string; statu
         <span>model</span><span>{tr.model.ready ? `${tr.output} · ${tr.model.size_mb} MB` : "not saved"}</span>
         {tr.model.new_labels.length > 0 && <><span>new labels</span><span className="y">{tr.model.new_labels.join(", ")}</span></>}</div>}
       {ev?.datasets?.length > 0 && <table className="ctable" style={{ marginBottom: 10 }}>
-        <thead><tr><th>dataset</th><th>F1</th><th>R</th><th>P</th><th>found</th><th>leaked</th></tr></thead>
+        <thead><tr>{ev.pipelines?.length > 1 && <th>pipeline</th>}<th>dataset</th><th>F1</th><th>R</th><th>P</th><th>found</th><th>leaked</th></tr></thead>
         <tbody>{ev.datasets.map((d: any) => { const a = d.scores[d.scores.length - 1]; return (
-          <tr key={d.k}><td className="mono" title={`${d.notes} notes · ${d.kind}`}>{d.name}</td><td className="mono g">{f3(a.F1)}</td><td className="mono">{f3(a.R)}</td>
+          <tr key={d.k}>{ev.pipelines?.length > 1 && <td className="mono">{d.pipeline}</td>}<td className="mono" title={`${d.notes} notes · ${d.kind}`}>{d.dataset || d.name}</td><td className="mono g">{f3(a.F1)}</td><td className="mono">{f3(a.R)}</td>
             <td className="mono">{f3(a.P)}</td><td className="mono">{f3(a.found)}</td><td className={`mono ${a.leaked_chunks ? "r" : ""}`}>{a.leaked_chunks}</td></tr>); })}</tbody></table>}
       <div className="acts">
         <button className="btn primary" onClick={() => go(`#/jobs/${job}`)}>{label}</button>
@@ -718,6 +850,7 @@ function Inspector(p: InspProps) {
       <aside className="insp">
         <header><div className="kind">flow</div><h2>{p.name}.yaml</h2>
           <div className="st">{stages.length} stages · saved {fmtTime(p.savedAt)}{p.dirty && <span className="y"> · unsaved changes</span>}</div></header>
+        <div className="insp-top"><SaveEdit p={p} /></div>
         <div className="sec"><h4>stages</h4>
           {stages.map((s) => { const st = stageStatus(fx, s.id); return (
             <div key={s.id} className="inrow click" onClick={() => p.setSel(s.id)}><span className="nm">{s.name}</span><span style={{ marginLeft: "auto" }}><Pill status={st} /></span></div>); })}
@@ -729,7 +862,7 @@ function Inspector(p: InspProps) {
           <div className="note mt">done stages are skipped; each stage runs as its own job, one after another</div>
         </div>
         <div className="sec acts">
-          {!edit && <button className="btn" onClick={() => p.setMode("edit")}>✎ Edit flow</button>}
+          <SaveEdit p={p} />
           <button className="btn" onClick={p.showYaml}>View YAML</button>
           <button className="btn" onClick={() => go("#/jobs")}>All jobs</button>
         </div>
@@ -747,6 +880,7 @@ function Inspector(p: InspProps) {
       <aside className="insp">
         <header><div className="kind" style={{ color: KIND_COLOR[n.kind!] }}>{KIND_LABEL[n.kind!]} · {n.source === "app" ? "app output" : "config.yaml"}</div>
           <h2>{n.ref || "(pick one)"}</h2><div className="st">{d.state || "—"}{d.detail ? ` · ${d.detail}` : ""}</div></header>
+        <div className="insp-top"><SaveEdit p={p} /></div>
         {edit && !made && <div className="sec"><div className="field"><label>which {KIND_LABEL[n.kind!]}</label>
           <Select value={`${n.source}:${n.ref}`} options={[...(n.ref && !options.some((o) => o.ref === n.ref && o.source === n.source) ? [{ value: `${n.source}:${n.ref}`, label: `${n.ref} (not found)` }] : []),
             ...options.map((o) => ({ value: `${o.source}:${o.ref}`, label: `${o.ref} · ${o.source === "app" ? "app" : "config"}${o.exists === false ? " · missing" : ""}` }))]}
@@ -754,7 +888,9 @@ function Inspector(p: InspProps) {
           {UPLOADABLE[n.kind!] && <div className="row" style={{ gap: 8, alignItems: "center", marginTop: 8 }}>
             <UploadButton kind={n.kind!} small onDone={(name) => p.updateDef(sel, { source: "config", ref: name })} />
             <span className="note" style={{ margin: 0 }}>{UPLOADABLE[n.kind!].what}</span></div>}</div>}
-        {edit && made && <div className="sec note">the name is set by <b style={{ color: "var(--text)" }}>{defs[made]?.name}</b>'s "save as"</div>}
+        {edit && made && defs[made]?.stage === "prediction" && <div className="sec note">the name is set by <b style={{ color: "var(--text)" }}>{defs[made]?.name}</b>'s "save as"</div>}
+        {edit && n.ref && !(made && defs[made]?.stage === "prediction") && <RenameBox node={n} maker={made ? defs[made]?.name : undefined}
+          origin={(cat || []).find((a) => a.kind === n.kind && a.ref === n.ref && a.source === n.source)?.origin} dirty={p.dirty} onDone={p.reloadFlow} />}
         {n.ref && <InfoPanel kind={n.kind!} refName={n.ref} source={n.source || "config"} />}
         <div className="sec"><div className="kv">
           <span>path</span><span>{d.path || "—"}</span>
@@ -762,6 +898,7 @@ function Inspector(p: InspProps) {
           <span>used by</span><span>{outs.map((e) => defs[e.target]?.name || defs[e.target]?.ref).join(", ") || "—"}</span>
         </div></div>
         <div className="sec acts">
+          <SaveEdit p={p} />
           {VIEWABLE.includes(n.kind!) && n.ref && d.exists && <button className="btn primary" onClick={() => setViewing({ kind: n.kind!, ref: n.ref!, source: n.source || "config" })}>View data</button>}
           {edit && <button className="btn danger" onClick={() => fx.askDelete(sel)}>Remove from flow</button>}
         </div>
@@ -776,10 +913,13 @@ function Inspector(p: InspProps) {
   const miss = fx.missing(sel);
   const params = n.params || {};
   const roleable = n.stage === "train_bert";
+  // the inputs with a "use" line (a random part): training data, and a Prediction's datasets
+  const usable = (s: FlowNode) => !!s.ref && (roleable ? TRAIN_DATA.includes(s.kind!) : n.stage === "prediction" && PREDICTION_INPUTS.includes(s.kind!));
   return (
     <aside className="insp">
       <header><div className="kind">stage · {spec?.label || cfg?.coming[n.stage!] || n.stage}<span style={{ marginLeft: "auto" }}><Pill status={st} /></span></div>
         <h2>{n.name}</h2><div className="st">{d.runs ? `${d.runs} run${d.runs > 1 ? "s" : ""} · last ${d.job}` : "never run"}</div></header>
+      <div className="insp-top"><SaveEdit p={p} /></div>
       {edit && <div className="sec"><div className="field"><label>stage name</label><TextIn value={n.name} onChange={(v) => p.updateDef(sel, { name: v })} /></div></div>}
       {!edit && (st === "run" || st === "stopped" || st === "failed" || st === "done") && (
         <div className="sec">
@@ -790,13 +930,13 @@ function Inspector(p: InspProps) {
       <div className="sec"><h4>inputs</h4>
         {ins.map((e) => { const s = defs[e.source]; if (!s) return null; const role = (e.data as any)?.role || "train"; return (
           <Fragment key={e.id}>
-          <div className={`inrow ${roleable && s.kind === "conll" && s.ref ? "withuse" : ""}`}><i style={{ background: KIND_COLOR[s.kind!] || "#8592a3" }} /><span className="nm">{s.ref || s.name}</span>
-            {roleable && s.kind === "conll" && (edit
+          <div className={`inrow ${usable(s) ? "withuse" : ""}`}><i style={{ background: KIND_COLOR[s.kind!] || "#8592a3" }} /><span className="nm">{s.ref || s.name}</span>
+            {roleable && TRAIN_DATA.includes(s.kind!) && (edit
               ? <span className={`role ${role}`} title="click: train ↔ eval" onClick={() => p.setRole(e.id, role === "eval" ? "train" : "eval")}>{role}</span>
               : <span className={`role ${role}`}>{role}</span>)}
             {edit && <span className="x" title="disconnect" onClick={() => p.disconnect(e.id)}>✕</span>}
           </div>
-          {roleable && s.kind === "conll" && s.ref && <UseRow node={s} edit={edit} value={String((params.use || {})[s.ref] ?? "")}
+          {usable(s) && <UseRow node={s} edit={edit} predict={n.stage === "prediction"} nSample={Number(params.n_sample) || 0} value={String((params.use || {})[s.ref!] ?? "")}
             onChange={(v) => p.updateDef(sel, { params: { ...params, use: { ...(params.use || {}), [s.ref!]: v } } }, `${sel}:use`)} />}
           </Fragment>); })}
         {!edit && miss.map((m) => <div key={m} className="need">{m}</div>)}
@@ -822,7 +962,7 @@ function Inspector(p: InspProps) {
         {!ins.length && !miss.length && !edit && <div className="note">none</div>}
       </div>
       {n.stage === "train_bert" && <TrainMapPanel
-        inputs={ins.map((e) => ({ node: defs[e.source], role: (e.data as any)?.role || "train" })).filter((x) => x.node?.kind === "conll" && x.node.ref)}
+        inputs={ins.map((e) => ({ node: defs[e.source], role: (e.data as any)?.role || "train" })).filter((x) => TRAIN_DATA.includes(x.node?.kind || "") && x.node.ref)}
         base={ins.map((e) => defs[e.source]).find((x) => x?.kind === "bert" && x.ref) || null}
         map={params.label_map || {}} edit={true}
         onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
@@ -831,6 +971,7 @@ function Inspector(p: InspProps) {
       {n.stage === "prediction" && params.mode === "eval" && <TrainMapPanel mode="eval"
         inputs={ins.map((e) => ({ node: defs[e.source], role: "data" })).filter((x) => (x.node?.kind === "conll" || x.node?.kind === "preannotation") && x.node.ref)}
         base={ins.map((e) => defs[e.source]).find((x) => (x?.kind === "pipeline" || x?.kind === "base_pipeline") && x.ref) || null}
+        bases={ins.map((e) => defs[e.source]).filter((x) => (x?.kind === "pipeline" || x?.kind === "base_pipeline") && x.ref)}
         ignore={String(params.ignore ?? "").split(",").map((x) => x.trim()).filter(Boolean)}
         map={params.label_map || {}} edit={true}
         onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
@@ -839,6 +980,8 @@ function Inspector(p: InspProps) {
           ? (FIELDS[n.stage!] || []).filter((f) => shown(f, params)).map((f) => (
             <div className="field" key={f.key}><label>{f.label}</label>
               {f.type === "select" ? <Select value={params[f.key]} options={selectOptions(f, params[f.key])} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
+                : f.type === "column" ? <ColumnSelect art={(() => { const s_ = ins.map((e) => defs[e.source]).find((x) => x?.type === "data" && x.ref); return s_ ? { kind: s_.kind!, ref: s_.ref!, source: s_.source || "config" } : null; })()}
+                  value={String(params[f.key] || "")} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
                 : f.type === "text" ? <TextIn value={params[f.key]} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
                   : <NumIn value={params[f.key]} float={f.type === "float"} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />}
               {fieldHelp(f, params) && <div className="help">{fieldHelp(f, params)}</div>}
@@ -849,13 +992,13 @@ function Inspector(p: InspProps) {
       </div>
       {d.job && (!edit || st === "run") && <JobMini job={d.job} running={st === "run"} progress={edit && st === "run" ? d.progress : undefined} />}   {/* edit mode: while it runs */}
       <div className="sec acts">
+        <SaveEdit p={p} />
         {st === "run" && d.job && <button className="btn danger" onClick={() => p.stopJob(d.job!)}>■ Stop</button>}
         {st === "run" && d.job && <button className="btn" title={`the running job ${d.job}: progress and live log`} onClick={() => go(`#/jobs/${d.job}`)}>Open job ↗</button>}
         {st !== "run" && st !== "soon" && (
           <button className={`btn ${st === "stopped" && n.stage === "prediction" ? "primary" : ""}`} disabled={!!miss.length || p.dirty || !!p.runner}
             title={p.dirty ? "save first" : miss.length ? "needs input" : p.runner ? "the whole flow is running" : ""} onClick={() => p.runStage(sel)}>
             {st === "stopped" && n.stage === "prediction" ? "▶ Resume" : st === "done" || st === "failed" || st === "stopped" ? "▶ Run again" : "▶ Run this stage"}</button>)}
-        {!edit && <button className="btn" onClick={() => p.setMode("edit")}>✎ Edit</button>}
         {edit && <button className="btn danger" onClick={() => fx.askDelete(sel)}>Delete stage</button>}
       </div>
       {!edit && d.job && st !== "run" && <StageReport stage={n.stage!} job={d.job} status={st} />}

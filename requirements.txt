@@ -10,3 +10,6 @@ scikit-learn
 torch
 transformers
 safetensors
+# running a flow's notebook in the app (Notebook job)
+nbclient
+ipykernel

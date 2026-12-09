@@ -30,6 +30,7 @@ library/
 outputs/
 runs/
 flows/
+notebooks/
 cache/
 *.parquet
 *.conll

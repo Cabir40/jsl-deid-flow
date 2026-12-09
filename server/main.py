@@ -35,6 +35,8 @@ from . import rules as RU  # noqa: E402
 C.ensure_layout(C.load())                                # models/ + data/ folders; the repo's rule sets
 from . import jobinfo as JI  # noqa: E402
 from . import labels as LBL  # noqa: E402
+from . import notebook as NBK  # noqa: E402
+from . import rename as RN  # noqa: E402
 from . import library as LB  # noqa: E402
 from . import stages as S  # noqa: E402
 
@@ -517,6 +519,18 @@ def rules_test(body: dict = Body(...)):
         bad(e)
 
 
+@app.get("/api/columns")
+def data_columns(kind: str, ref: str, source: str = "config"):
+    """the plain columns of notes / a pre-annotation, with their distinct values (the Data splitter's stratify picker)"""
+    a = S.artifact(cfg(), kind, ref, source)
+    if not a.get("path") or not Path(a["path"]).exists():
+        bad(FileNotFoundError(f"{kind} {ref}: no file"), 404)
+    try:
+        return {"columns": DV.columns(kind, Path(a["path"]))}
+    except (ValueError, OSError) as e:
+        bad(e)
+
+
 @app.get("/api/view")
 def view_list(kind: str, ref: str, source: str = "config", offset: int = 0, limit: int = Query(100, le=1000),
               q: str = "", label: str = ""):
@@ -647,6 +661,97 @@ def run_flow(name: str):
         bad(ValueError("this flow is already running"), 409)
     job = J.start(c, "flow_run", {"flow": name}, f"run flow {name}")
     return JI.summary(c, job)
+
+
+# ---------------------------------------------------------------- notebooks of a flow (server/notebook.py)
+
+def _nb_job(name: str) -> str | None:
+    """the running notebook job of this notebook, if any"""
+    for job in J.all_jobs(cfg(), "notebook")[:50]:
+        try:
+            if J.info(job)["params"].get("file") == name and J.status(job) == "running":
+                return job.name
+        except Exception:                                    # noqa: BLE001
+            pass
+    return None
+
+
+@app.post("/api/flows/{name}/notebook")
+def make_notebook(name: str, body: dict = Body(default={})):
+    """{suffix}: added to every output name ('' = the flow's own names)"""
+    try:
+        return NBK.generate(cfg(), name, str(body.get("suffix", "_nb")))
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, KeyError) as e:
+        bad(e)
+
+
+@app.get("/api/jupyter")
+def jupyter():
+    """JupyterLab next to the app (Docker): is it up, its host port and token (for the app's links to it)"""
+    tok = C.HOME / "secrets" / "jupyter_token"
+    up = False
+    try:
+        with socket.create_connection(("127.0.0.1", 8888), timeout=0.3):
+            up = True
+    except OSError:
+        pass
+    return {"up": up and tok.exists(), "port": int(os.environ.get("JUPYTER_PUBLIC_PORT") or 8888),
+            "token": tok.read_text().strip() if up and tok.exists() else None, "root": str(C.HOME)}
+
+
+@app.get("/api/notebooks")
+def notebooks(flow: str | None = None):
+    return [{**x, "job": _nb_job(x["name"])} for x in NBK.listing(flow)]
+
+
+@app.get("/api/notebooks/{name}")
+def notebook(name: str):
+    try:
+        return {"summary": {**NBK.summary(NBK.path_of(name)), "job": _nb_job(name)}, "notebook": NBK.read(name)}
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+
+
+@app.get("/api/notebooks/{name}/file")
+def notebook_file(name: str):
+    try:
+        p = NBK.path_of(name)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+    return FileResponse(p, filename=p.name, media_type="application/x-ipynb+json")
+
+
+@app.post("/api/notebooks/{name}/run")
+def run_notebook(name: str):
+    try:
+        NBK.path_of(name)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+    if _nb_job(name):
+        bad(ValueError(f"{name} is running already ({_nb_job(name)})"), 409)
+    job = J.start(cfg(), "notebook", {"file": name}, f"notebook {name}")
+    return JI.summary(cfg(), job)
+
+
+@app.delete("/api/notebooks/{name}")
+def delete_notebook(name: str):
+    if _nb_job(name):
+        bad(ValueError(f"{name} is running ({_nb_job(name)}): stop it first"), 409)
+    try:
+        NBK.delete(name)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- edit config.yaml
@@ -809,6 +914,17 @@ def pipeline_bert(name: str):
     return {"pipeline": str(p), "stages": LB.bert_stage_paths(p)}
 
 
+@app.post("/api/library/rename")
+def library_rename(body: dict = Body(...)):
+    """{kind, ref, source, new, dry}: rename a data file / model, its library entry and the flow boxes that use it
+    (server/rename.py); dry = the plan only"""
+    try:
+        return RN.rename(cfg(), str(body.get("kind") or ""), str(body.get("ref") or ""), str(body.get("source") or "config"),
+                         str(body.get("new") or ""), bool(body.get("dry")))
+    except (ValueError, FileNotFoundError, OSError) as e:
+        bad(e)
+
+
 @app.post("/api/library/pipeline/{name}/relink")
 def pipeline_relink(name: str, body: dict = Body(...)):
     """point the ModernBERT stage of a pipeline in models/pipelines (imported, built, or copied in by hand) at a
@@ -878,6 +994,17 @@ def drop_setting(which: str):
 
 # ---------------------------------------------------------------- the web app
 
+@app.get("/api/version")
+def version():
+    """the web build the server serves now (its index-<hash>.js): a page loaded from an older build offers a reload"""
+    import re as _re
+    try:
+        m = _re.search(r"assets/(index-[^\"']+\.js)", (WEB / "index.html").read_text())
+    except OSError:
+        m = None
+    return {"build": m.group(1) if m else None}
+
+
 @app.get("/api/{rest:path}")
 def api_404(rest: str):
     return JSONResponse({"detail": f"no API /api/{rest}"}, status_code=404)
@@ -892,6 +1019,6 @@ def spa(rest: str):
     f = (WEB / rest).resolve()
     if rest and WEB in f.parents and f.is_file():
         return FileResponse(f)
-    if (WEB / "index.html").exists():
-        return FileResponse(WEB / "index.html")
+    if (WEB / "index.html").exists():                     # always asked again (it names the build's js / css)
+        return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
     return PlainTextResponse("web app not built: cd web && bun install && bun run build", status_code=503)

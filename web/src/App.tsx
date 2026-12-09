@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Config, type System } from "./api";
 import { AppCtx } from "./components/ui";
 import { FlowPage } from "./flow/FlowPage";
@@ -109,7 +109,31 @@ export function App() {
         </nav>
         <main>{body}</main>
       </div>
+      <NewVersion />
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={`toast ${t.kind}`}>{t.msg}</div>)}</div>
     </AppCtx.Provider>
+  );
+}
+
+/** the server serves a newer web build than this page runs (the app was rebuilt / restarted): offer a reload */
+function NewVersion() {
+  const mine = useMemo(() => /\/assets\/(index-[^"'/]+\.js)/.exec([...document.scripts].map((x) => x.src).join(" "))?.[1] || null, []);
+  const [newer, setNewer] = useState<string | null>(null);
+  useEffect(() => {
+    if (!mine) return;                                   // not a built page (vite dev)
+    const check = () => { if (!document.hidden) api.version().then((v) => { if (v.build && v.build !== mine) setNewer(v.build); }).catch(() => { /* restarting */ }); };
+    check();
+    const id = setInterval(check, 30000);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => { clearInterval(id); window.removeEventListener("focus", check); document.removeEventListener("visibilitychange", check); };
+  }, [mine]);
+  if (!newer) return null;
+  return (
+    <div className="newver" title={`this page: ${mine} · the server: ${newer}`}>
+      <span>⟳ A new version of the app is on the server; this page still runs the old one.</span>
+      <button className="btn primary small" onClick={() => location.reload()}>Reload</button>
+      <span className="muted">unsaved flow changes: the browser asks first</span>
+    </div>
   );
 }

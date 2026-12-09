@@ -33,6 +33,8 @@ RUN --mount=type=secret,id=jsl_license,required=true \
     L=/run/secrets/jsl_license; k() { python -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$L" "$1"; }; \
     S=$(k SECRET); pip install "spark-nlp==$(k PUBLIC_VERSION)" "spark-nlp-jsl==$(k JSL_VERSION)" \
         --extra-index-url "https://pypi.johnsnowlabs.com/$S" 2>&1 | sed "s#$S#***#g"
+# notebooks of a flow run in the app's Python: the Notebook job (nbclient + an IPython kernel) and JupyterLab (port 8888)
+RUN pip install nbclient ipykernel jupyterlab
 WORKDIR /app
 COPY deidflow/ deidflow/
 COPY server/ server/
@@ -44,5 +46,5 @@ COPY docker/entrypoint.sh /entrypoint.sh
 COPY --from=web /web/dist web/dist
 RUN chmod +x /entrypoint.sh && python -c "import sparknlp, sparknlp_jsl, torch, transformers, fastapi; print('spark-nlp', sparknlp.version(), '| torch', torch.__version__)"
 VOLUME /data
-EXPOSE 8501
+EXPOSE 8501 8888
 ENTRYPOINT ["tini", "--", "/entrypoint.sh"]

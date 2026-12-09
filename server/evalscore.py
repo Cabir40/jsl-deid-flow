@@ -10,8 +10,6 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-# 04.5 B.2 NON_PHI (02.3 / 04.3 black_listed_entities): never PHI here, dropped from both sides before scoring
-NON_PHI = ["ICD10_CODE", "CPT_CODE", "PROBLEM", "TEST", "TREATMENT", "PROFESSION", "ORGANIZATION"]
 # 04.5 B.5 LABEL_MAP: a common coarse scheme, so that different names for the same PHI don't count as errors
 COARSE = {**{k: "NAME" for k in ["PATIENT", "DOCTOR", "USERNAME"]},
           **{k: "LOCATION" for k in ["HOSPITAL", "ORGANIZATION", "STREET", "CITY", "STATE", "COUNTRY", "ZIP",
@@ -211,6 +209,45 @@ def errors(notes: list[dict], context: int = 40) -> list[dict]:
     return out
 
 
+def confusion(notes: list[dict]) -> dict:
+    """span-level confusion matrix of mapped spans: a ground-truth chunk counts in its label's row, in the column of the
+    prediction that overlaps it (its own label if any prediction has it, else the label overlapping it most), or in
+    column O when nothing touches it (missed); a prediction with no ground truth under it counts in row O (false
+    positive). -> {labels, matrix: rows = ground truth + O, columns = predicted + O}"""
+    cnt = Counter()
+    for nt in notes:
+        G, P = nt["gold"], nt["pred"]
+        for g in G:
+            hit = [p for p in P if _ov(g, p)]
+            if not hit:
+                cnt[(g["label"], "O")] += 1
+            elif any(p["label"] == g["label"] for p in hit):
+                cnt[(g["label"], g["label"])] += 1
+            else:
+                best = max(hit, key=lambda p: min(g["end"], p["end"]) - max(g["start"], p["start"]))
+                cnt[(g["label"], best["label"])] += 1
+        for p in P:
+            if not any(_ov(p, g) for g in G):
+                cnt[("O", p["label"])] += 1
+    support = Counter()
+    for (a, b), n in cnt.items():
+        support[a] += n; support[b] += n
+    labels = sorted((l for l in support if l != "O"), key=lambda l: (-support[l], l)) + ["O"]
+    return {"labels": labels, "matrix": [[cnt.get((a, b), 0) for b in labels] for a in labels]}
+
+
+def averages(rows: list[dict]) -> dict:
+    """classification-report averages over the labels with ground truth: macro (each label alike) and weighted (by
+    support); micro = the ALL row"""
+    labs = [r for r in rows if r["label"] != "ALL" and r["support"]]
+    out = {}
+    for name, w in (("macro", lambda r: 1), ("weighted", lambda r: r["support"])):
+        tot = sum(w(r) for r in labs)
+        avg = lambda k: round(sum((r[k] or 0) * w(r) for r in labs) / tot, 4) if tot else None   # noqa: E731
+        out[name] = {"P": avg("P"), "R": avg("R"), "F1": avg("F1"), "support": sum(r["support"] for r in labs)}
+    return out
+
+
 def raw_counts(notes: list[dict], key: str) -> dict:
     return dict(Counter(s["label"] for nt in notes for s in nt[key]).most_common())
 
@@ -238,5 +275,5 @@ def report(out_dir: Path, k: int, name: str, kind: str, path: str, notes: list[d
     return {"k": k, "name": name, "kind": kind, "path": path, "notes": len(notes), "text_rebuilt": text_rebuilt,
             "seconds": round(seconds, 1), "gold_chunks": sum(len(n["gold"]) for n in mapped),
             "pred_chunks": sum(len(n["pred"]) for n in mapped), "raw_gold": raw_counts(notes, "gold"),
-            "raw_pred": raw_counts(notes, "pred"), "scores": rows,
+            "raw_pred": raw_counts(notes, "pred"), "scores": rows, "averages": averages(rows), "confusion": confusion(mapped),
             "errors": {s: sum(e["status"] == s for e in errs) for s in ("missed", "fp", "wrong")}, "stem": stem}

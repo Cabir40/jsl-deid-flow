@@ -1,7 +1,8 @@
 """Train a ModernBERT PHI NER model with vendor/finetune_phi.py.
 
-params: base (model name) + base_path, train / eval: [{name, path}] (CoNLLs from config.yaml, the library or the app's
-        cleaned CoNLLs; plain names = config.yaml data.conll), label_map ({data label: model label | O}, applied to copies
+params: base (model name) + base_path, train / eval: [{name, path, kind, use}] (CoNLLs from config.yaml, the library or
+        the app's cleaned CoNLLs; plain names = config.yaml data.conll; kind preannotation: a Prediction's output, made
+        a CoNLL first as the Code filter stage does (steps/preconll.py); use: 25% | 300 notes, a random part), label_map ({data label: model label | O}, applied to copies
         of the CoNLLs in the job folder before training), epochs, lr, batch, max_len, seed, threads, output
 """
 from __future__ import annotations
@@ -23,6 +24,20 @@ def conll_path(x):
 base = P.get("base_path") or bert[P["base"]]
 train_paths = [conll_path(x) for x in P["train"]]
 eval_paths = [conll_path(x) for x in P.get("eval") or []]
+for role, items, paths in (("train", P["train"], train_paths), ("eval", P.get("eval") or [], eval_paths)):
+    for i, x in enumerate(items):                        # a pre-annotation: its CoNLL first, as the Code filter stage makes it
+        if not (isinstance(x, dict) and x.get("kind") == "preannotation"):
+            continue
+        from pathlib import Path
+        from steps.preconll import from_preannotation
+        lines, codes, n_notes, n_chunks, n_b, _ = from_preannotation(Path(paths[i]), x["name"])
+        dst = job / "data" / f"{role}_{i}_{x['name']}.conll"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        codes.to_csv(job / "data" / f"{role}_{i}_{x['name']}.codes_removed.csv", index=False)
+        paths[i] = str(dst)
+        print(f"pre-annotation {x['name']} ({role}) -> CoNLL as the Code filter stage makes it: {n_notes} notes, "
+              f"{n_chunks} chunks, {len(codes)} clinical codes set to O, {n_b} entities -> {dst.name}", flush=True)
 for role, items, paths in (("train", P["train"], train_paths), ("eval", P.get("eval") or [], eval_paths)):
     for i, x in enumerate(items):                        # use: a random part of the CoNLL (a copy in the job folder)
         if not (isinstance(x, dict) and x.get("use")):

@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Job } from "../api";
+import { api, type EvalDataset, type Job } from "../api";
 import { fmtDur, fmtTime, usePoll } from "../util";
 import { Chart, Pill, ProgressBar, Select, Spark, useApp } from "./ui";
 
-const STEP_NAME: Record<string, string> = { rule_based: "rule-based model", build_pipeline: "pipeline", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import" };
+const STEP_NAME: Record<string, string> = { rule_based: "rule-based model", build_pipeline: "pipeline", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import", notebook: "notebook", split_data: "data split" };
 
 /** masked text: <LABEL> placeholders in blue */
 export function Masked({ text }: { text: string }) {
@@ -369,11 +369,60 @@ const f3 = (x: number | null | undefined) => (x == null ? "—" : x.toFixed(3));
 const fcls = (x: number | null | undefined) => (x == null ? "dim" : x >= 0.9 ? "g" : x >= 0.7 ? "y" : "r");
 
 /** an evaluation job: scores per dataset and label, the settings, the raw label counts, and every error in its text */
+// the pipeline × dataset matrix: these numbers of each run's ALL row (leaked: fewer is better)
+const MCOLS: { key: string; label: string; title: string; lower?: boolean }[] = [
+  { key: "P", label: "P", title: "precision: same label, any overlap" }, { key: "R", label: "R", title: "recall: same label, any overlap" },
+  { key: "F1", label: "F1", title: "F1: same label, any overlap" },
+  { key: "found", label: "found", title: "ground-truth chunks touched by any prediction, whatever its label (masked)" },
+  { key: "leaked_chunks", label: "leaked", title: "ground-truth chunks no prediction touches", lower: true }];
+
+/** rows = pipelines, a column group per dataset (P, R, F1, found, leaked) + all datasets (mean; leaked: total) */
+function PipelineMatrix({ pipes, dsNames, cell, sel, onPick }: { pipes: string[]; dsNames: string[]; sel: number;
+  cell: (pn: string, dn: string) => EvalDataset | undefined; onPick: (k: number) => void }) {
+  const all = (x?: EvalDataset) => x?.scores[x.scores.length - 1] as any;
+  const v = (pn: string, dn: string, key: string) => (all(cell(pn, dn))?.[key] ?? null) as number | null;
+  const agg = (pn: string, key: string, lower?: boolean) => {
+    const vs = dsNames.map((dn) => v(pn, dn, key)).filter((x): x is number => x != null);
+    return !vs.length ? null : lower ? vs.reduce((a, b) => a + b, 0) : vs.reduce((a, b) => a + b, 0) / vs.length;
+  };
+  const best = (vs: (number | null)[], lower?: boolean) => { const n = vs.filter((x): x is number => x != null); return n.length ? (lower ? Math.min(...n) : Math.max(...n)) : null; };
+  const fmt = (x: number | null, lower?: boolean) => (x == null ? "—" : lower ? x.toLocaleString() : x.toFixed(3));
+  const groups = [...dsNames.map((dn) => ({ dn, label: dn })), ...(dsNames.length > 1 ? [{ dn: "", label: "all datasets" }] : [])];
+  return (
+    <div className="card mt">
+      <header><span className="t">Pipelines vs datasets</span><span className="m">all labels (micro) · the best of each column in green (leaked: the fewest) · click a dataset's numbers for its report</span></header>
+      <div style={{ overflowX: "auto" }}>
+        <table className="cmp pm">
+          <thead>
+            <tr><th rowSpan={2}>pipeline</th>{groups.map((g) => {
+              const x = g.dn ? cell(pipes[0], g.dn) : null;
+              return <th key={g.label} colSpan={MCOLS.length} className="grp">{g.label}{x ? <span className="dim"> · {x.notes} notes · {all(x)?.support} chunks</span> : !g.dn ? <span className="dim"> · mean (leaked: total)</span> : null}</th>; })}</tr>
+            <tr>{groups.map((g) => MCOLS.map((m, i) => <th key={g.label + m.key} title={m.title} className={i === 0 ? "gs" : ""}>{m.label}</th>))}</tr>
+          </thead>
+          <tbody>{pipes.map((pn) => (
+            <tr key={pn}><td className="mono">{pn}</td>
+              {groups.map((g) => MCOLS.map((m, i) => {
+                const x = g.dn ? cell(pn, g.dn) : undefined;
+                const val = g.dn ? v(pn, g.dn, m.key) : agg(pn, m.key, m.lower);
+                const b = best(pipes.map((q) => (g.dn ? v(q, g.dn, m.key) : agg(q, m.key, m.lower))), m.lower);
+                return <td key={g.label + m.key} className={`mono ${i === 0 ? "gs" : ""} ${x ? "click" : ""} ${x && x.k === sel ? "on" : ""} ${val != null && val === b ? "g" : ""}`}
+                  title={x ? `${pn} · ${g.dn}: ${m.title}` : m.lower ? "total over the datasets" : "mean over the datasets"}
+                  onClick={() => x && onPick(x.k)}>{fmt(val, m.lower)}</td>;
+              }))}</tr>))}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 export function EvalResults({ job, running }: { job: string; running: boolean }) {
   const [d] = usePoll(() => api.evalReport(job), running ? 5000 : 0, [job, running]);
   const [k, setK] = useState<number | null>(null);
   if (!d) return null;
   if (!d.datasets.length) return <div className="card mt"><div className="empty">{running ? "scores appear for each dataset as soon as it is done" : "no scores (the job ended before the first dataset was done)"}</div></div>;
+  const pOf = (x: EvalDataset) => x.pipeline || d.pipeline?.name || "pipeline", dOf = (x: EvalDataset) => x.dataset || x.name;
+  const pipes = [...new Set(d.datasets.map(pOf))], dsNames = [...new Set(d.datasets.map(dOf))];
+  const cell = (pn: string, dn: string) => d.datasets.find((x) => pOf(x) === pn && dOf(x) === dn);
   const ds = d.datasets.find((x) => x.k === k) || d.datasets[0];
   const lm = Object.entries(d.label_map || {});
   const all = ds.scores[ds.scores.length - 1];
@@ -384,46 +433,52 @@ export function EvalResults({ job, running }: { job: string; running: boolean })
         <div className="stat"><div className="k">precision · recall</div><div className="v" style={{ fontSize: 17, marginTop: 6 }}>{f3(all.P)} · {f3(all.R)}</div></div>
         <div className="stat"><div className="k">found (masked)</div><div className="v" style={{ fontSize: 17, marginTop: 6 }}>{f3(all.found)}</div></div>
         <div className="stat"><div className="k">leaked chunks</div><div className={`v ${all.leaked_chunks ? "r" : "g"}`} style={{ fontSize: 17, marginTop: 6 }}>{all.leaked_chunks}<small>of {all.support}</small></div></div>
-        <div className="stat"><div className="k">data · time</div><div className="v" style={{ fontSize: 15, marginTop: 7 }}>{ds.notes} notes · {fmtDur(ds.seconds)}</div></div>
+        <div className="stat"><div className="k">{pipes.length > 1 ? pOf(ds) : "data · time"}</div><div className="v" style={{ fontSize: 15, marginTop: 7 }}>{pipes.length > 1 ? `${dOf(ds)} · ` : ""}{ds.notes} notes · {fmtDur(ds.seconds)}</div></div>
       </div>
-      {d.datasets.length > 1 && <div className="card mt">
-        <header><span className="t">Datasets</span><span className="m">ALL row of each · click one for its labels and errors</span></header>
-        <table><thead><tr><th>dataset</th><th>notes</th><th>support</th><th>found</th><th>R</th><th>P</th><th>F1</th><th>F1 exact</th><th>leaked chunks</th></tr></thead>
+      {pipes.length > 1 && <PipelineMatrix pipes={pipes} dsNames={dsNames} cell={cell} sel={ds.k} onPick={setK} />}
+      {pipes.length === 1 && dsNames.length > 1 && <div className="card mt">
+        <header><span className="t">Datasets</span><span className="m">all labels (micro) · click one for its report</span></header>
+        <table><thead><tr><th>dataset</th><th>notes</th><th>support</th><th>precision</th><th>recall</th><th>F1</th><th>found</th><th>F1 exact</th><th>leaked chunks</th></tr></thead>
           <tbody>{d.datasets.map((x) => { const a = x.scores[x.scores.length - 1]; return (
-            <tr key={x.k} className={`click ${x.k === ds.k ? "sel" : ""}`} onClick={() => setK(x.k)}><td className="mono">{x.name}</td><td className="mono">{x.notes}</td>
-              <td className="mono">{a.support}</td><td className="mono">{f3(a.found)}</td><td className="mono">{f3(a.R)}</td><td className="mono">{f3(a.P)}</td>
-              <td className={`mono ${fcls(a.F1)}`}>{f3(a.F1)}</td><td className="mono">{f3(a.F1_exact)}</td><td className={`mono ${a.leaked_chunks ? "r" : "g"}`}>{a.leaked_chunks}</td></tr>); })}</tbody></table>
+            <tr key={x.k} className={`click ${x.k === ds.k ? "sel" : ""}`} onClick={() => setK(x.k)}><td className="mono">{dOf(x)}</td><td className="mono">{x.notes}</td>
+              <td className="mono">{a.support}</td><td className="mono">{f3(a.P)}</td><td className="mono">{f3(a.R)}</td><td className={`mono ${fcls(a.F1)}`}>{f3(a.F1)}</td>
+              <td className="mono">{f3(a.found)}</td><td className="mono">{f3(a.F1_exact)}</td><td className={`mono ${a.leaked_chunks ? "r" : "g"}`}>{a.leaked_chunks}</td></tr>); })}</tbody></table>
       </div>}
+      {pipes.length > 1 && <LabelCompare dn={dOf(ds)} pipes={pipes} cell={cell} />}
       <div className="card mt">
-        <header><span className="t">Per label · {ds.name}</span><span className="m">{d.pipeline?.name} · span level · {ds.gold_chunks} ground-truth chunks · {ds.pred_chunks} predicted</span></header>
+        <header><span className="t">Classification report · {dOf(ds)}{pipes.length > 1 ? ` · ${pOf(ds)}` : ""}</span><span className="m">span level · {ds.gold_chunks} ground-truth chunks · {ds.pred_chunks} predicted</span></header>
         <div style={{ overflowX: "auto" }}>
           <table><thead><tr><th>label</th><th title="ground-truth chunks">support</th><th title="ground-truth chunks touched by any prediction, whatever its label (the text gets masked)">found</th>
             <th title="same label, any overlap">recall</th><th title="same label, any overlap">precision</th><th>F1</th><th title="same start, end and label">F1 exact</th><th title="predicted chunks">predicted</th>
             <th title="ground-truth chunks no prediction touches">leaked chunks</th><th title="words of ground-truth chunks with an unmasked letter or digit">leaked tokens</th><th title="ground-truth characters no prediction covers">leaked chars</th></tr></thead>
             <tbody>{ds.scores.map((r) => (
               <tr key={r.label} className={r.label === "ALL" ? "sel" : ""}>
-                <td className="mono">{r.label === "ALL" ? "all" : r.label}</td><td className="mono">{r.support}</td><td className="mono">{f3(r.found)}</td><td className="mono">{f3(r.R)}</td>
-                <td className="mono">{f3(r.P)}</td><td className="mono">{f3(r.F1)}</td><td className="mono">{f3(r.F1_exact)}</td><td className="mono">{r.n_pred}</td>
-                <td className={`mono ${r.leaked_chunks ? "r" : "dim"}`}>{r.leaked_chunks}</td><td className="mono">{r.leaked_tokens}</td><td className="mono">{r.leaked_chars}</td></tr>))}</tbody></table>
+                <td className="mono">{r.label === "ALL" ? "micro avg (all)" : r.label}</td><td className="mono">{r.support}</td><td className="mono">{f3(r.found)}</td><td className="mono">{f3(r.R)}</td>
+                <td className="mono">{f3(r.P)}</td><td className={`mono ${r.label === "ALL" ? fcls(r.F1) : ""}`}>{f3(r.F1)}</td><td className="mono">{f3(r.F1_exact)}</td><td className="mono">{r.n_pred}</td>
+                <td className={`mono ${r.leaked_chunks ? "r" : "dim"}`}>{r.leaked_chunks}</td><td className="mono">{r.leaked_tokens}</td><td className="mono">{r.leaked_chars}</td></tr>))}
+              {ds.averages && (["macro", "weighted"] as const).map((a) => { const v = ds.averages![a]; return (
+                <tr key={a} className="sel"><td className="mono">{a} avg</td><td className="mono">{v.support}</td><td className="dim">—</td><td className="mono">{f3(v.R)}</td>
+                  <td className="mono">{f3(v.P)}</td><td className="mono">{f3(v.F1)}</td><td className="dim" colSpan={5}>{a === "macro" ? "each label alike" : "labels weighted by support"}</td></tr>); })}</tbody></table>
         </div>
-        <div className="body note">labels after the map · recall / precision / F1: same label, any overlap · found and leaked: masked or not, whatever the label
+        <div className="body note">labels after the map · recall / precision / F1: same label, any overlap · found and leaked: masked or not, whatever the label · macro / weighted: over the labels with ground truth
           {ds.text_rebuilt && <> · CoNLL: the pipeline ran on the text rebuilt from its tokens (a space between tokens, a line break between sentences)</>}</div>
       </div>
+      {ds.confusion && <Confusion c={ds.confusion} title={`${dOf(ds)}${pipes.length > 1 ? ` · ${pOf(ds)}` : ""}`} />}
       <div className="grid2e mt">
         <div className="card">
-          <header><span className="t">Settings</span><span className="m">{d.pipeline?.name} · {d.chunk_col}</span></header>
+          <header><span className="t">Settings</span><span className="m">{pipes.length > 1 ? `${pipes.length} pipelines` : d.pipeline?.name} · {d.chunk_col}</span></header>
           <div className="body">
             <div className="kv">
-              <span>pipeline</span><span className="mono">{d.pipeline?.name} ({d.pipeline?.kind})</span>
+              <span>pipeline{pipes.length > 1 ? "s" : ""}</span><span className="mono">{(d.pipelines || (d.pipeline ? [d.pipeline] : [])).map((x) => `${x.name} (${x.kind})`).join(" · ")}</span>
               <span>label map</span><span>{lm.length ? lm.map(([a, b]) => <span key={a} className="chip" style={{ marginRight: 4, display: "inline-block", marginBottom: 3 }}>{a} → {b}</span>) : <span className="dim">none</span>}</span>
-              <span>ignored</span><span className="mono">{(d.ignore || []).join(", ") || "—"}</span>
+              {(d.ignore || []).length > 0 && <><span>ignored</span><span className="mono">{(d.ignore || []).join(", ")}</span></>}
               <span>dataset</span><span className="mono" style={{ wordBreak: "break-all" }}>{ds.kind} · {ds.path}</span>
               {ds.output && <><span>predictions</span><span className="mono">data/preannotation/{ds.output}</span></>}
             </div>
           </div>
         </div>
         <div className="card">
-          <header><span className="t">Raw labels · {ds.name}</span><span className="m">chunks per label before the map</span></header>
+          <header><span className="t">Raw labels · {dOf(ds)}</span><span className="m">chunks per label before the map</span></header>
           <div style={{ maxHeight: 300, overflow: "auto" }}>
             <table><thead><tr><th>raw label</th><th>ground truth</th><th>pipeline</th><th>scored as</th></tr></thead>
               <tbody>{[...new Set([...Object.keys(ds.raw_gold), ...Object.keys(ds.raw_pred)])].sort().map((l) => {
@@ -436,6 +491,55 @@ export function EvalResults({ job, running }: { job: string; running: boolean })
       </div>
       <div className="mt"><EvalErrors job={job} ds={ds} /></div>
     </>
+  );
+}
+
+/** one dataset, every pipeline: a label's F1 / recall / precision side by side */
+function LabelCompare({ dn, pipes, cell }: { dn: string; pipes: string[]; cell: (pn: string, dn: string) => EvalDataset | undefined }) {
+  const [m, setM] = useState("F1");
+  const rows = pipes.map((pn) => cell(pn, dn));
+  const labels = [...new Set(rows.flatMap((x) => (x?.scores || []).map((r) => r.label)))].filter((l) => l !== "ALL");
+  const sup = (l: string) => Math.max(...rows.map((x) => x?.scores.find((r) => r.label === l)?.support ?? 0));
+  labels.sort((a, b) => sup(b) - sup(a) || a.localeCompare(b));
+  const v = (x: EvalDataset | undefined, l: string) => ((x?.scores.find((r) => r.label === l) as any)?.[m] ?? null) as number | null;
+  return (
+    <div className="card mt">
+      <header><span className="t">Per label · {dn} · pipelines compared</span><span className="m">best of each label in green</span><span className="spacer" />
+        <div style={{ width: 150 }}><Select value={m} options={[["F1", "F1"], ["R", "recall"], ["P", "precision"], ["F1_exact", "F1 exact"]].map(([a, b]) => ({ value: a, label: b }))} onChange={setM} /></div></header>
+      <div style={{ overflowX: "auto", maxHeight: 420 }}>
+        <table className="cmp"><thead><tr><th>label</th><th>support</th>{pipes.map((pn) => <th key={pn} className="mono">{pn}</th>)}</tr></thead>
+          <tbody>{["ALL", ...labels].map((l) => { const vs = rows.map((x) => v(x, l)); const b = Math.max(...vs.filter((x): x is number => x != null)); return (
+            <tr key={l} className={l === "ALL" ? "sel" : ""}><td className="mono">{l === "ALL" ? "all (micro)" : l}</td><td className="mono dim">{l === "ALL" ? rows[0]?.scores[rows[0].scores.length - 1].support : sup(l)}</td>
+              {vs.map((x, i) => <td key={i} className={`mono ${x != null && x === b ? "g" : ""}`}>{f3(x)}</td>)}</tr>); })}</tbody></table>
+      </div>
+    </div>
+  );
+}
+
+/** span-level confusion matrix: rows = ground truth, columns = predicted; column "missed" = no prediction touches it,
+ *  row "false positive" = a prediction with no ground truth under it */
+function Confusion({ c, title }: { c: { labels: string[]; matrix: number[][] }; title: string }) {
+  const [pct, setPct] = useState(false);
+  const name = (l: string, col: boolean) => (l === "O" ? (col ? "missed" : "false positive") : l);
+  const rowSum = c.matrix.map((r) => r.reduce((a, b) => a + b, 0));
+  const max = Math.max(1, ...c.matrix.flatMap((r, i) => r.map((v, j) => (i === j ? 0 : v))));
+  return (
+    <div className="card mt">
+      <header><span className="t">Confusion matrix · {title}</span><span className="m">rows: ground truth · columns: predicted · span level, after the map</span><span className="spacer" />
+        <span className="seg"><a className={!pct ? "on" : ""} onClick={() => setPct(false)}>counts</a><a className={pct ? "on" : ""} onClick={() => setPct(true)}>row %</a></span></header>
+      <div style={{ overflow: "auto", maxHeight: 520 }}>
+        <table className="cm"><thead><tr><th>truth ↓ · predicted →</th>{c.labels.map((l) => <th key={l} className={l === "O" ? "o" : ""} title={name(l, true)}>{name(l, true)}</th>)}<th>total</th></tr></thead>
+          <tbody>{c.matrix.map((r, i) => (
+            <tr key={c.labels[i]}><th className={c.labels[i] === "O" ? "o" : ""}>{name(c.labels[i], false)}</th>
+              {r.map((v, j) => {
+                const diag = i === j && c.labels[i] !== "O", share = rowSum[i] ? v / rowSum[i] : 0;
+                const bg = !v ? undefined : diag ? `rgba(63, 214, 143, ${0.12 + 0.5 * share})` : `rgba(240, 100, 90, ${0.1 + 0.55 * (v / max)})`;
+                return <td key={j} style={{ background: bg }} title={`${name(c.labels[i], false)} → ${name(c.labels[j], true)}: ${v} (${(100 * share).toFixed(1)}% of the row)`}
+                  className={v ? "" : "dim"}>{v ? (pct ? `${(100 * share).toFixed(0)}%` : v) : "·"}</td>;
+              })}<td className="dim">{rowSum[i]}</td></tr>))}</tbody></table>
+      </div>
+      <div className="body note">diagonal (green): a ground-truth chunk the pipeline labelled the same · off the diagonal (red): labelled as another label (the one overlapping it most) · column missed: no prediction touches it · row false positive: a prediction with no ground truth under it</div>
+    </div>
   );
 }
 

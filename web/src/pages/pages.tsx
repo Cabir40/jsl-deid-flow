@@ -3,6 +3,7 @@ import { RulePicker, RuleSetsCard, RuleSetSelect } from "../components/rules";
 import { api, type Job } from "../api";
 import { JobDetail, JobsTable, PreannotationBrowser } from "../components/jobs";
 import { Chart, NumIn, Picks, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
+import { ColumnSelect } from "../components/columns";
 import { defaults, FIELDS, fieldHelp, KIND_COLOR, KIND_LABEL, selectOptions, shown, STAGE_PAGE } from "../stages";
 import { fmtDur, isToday, usePoll } from "../util";
 
@@ -97,6 +98,8 @@ export function StagePage({ stage }: { stage: string }) {
               <div className="field" key={f.key}>
                 <label>{f.label}</label>
                 {f.type === "select" ? <Select value={params[f.key]} options={selectOptions(f, params[f.key])} onChange={(v) => setParams({ ...params, [f.key]: v })} />
+                  : f.type === "column" ? <ColumnSelect art={(() => { const id = Object.values(inputs).flat()[0]; const a = (cat || []).find((x) => x.id === id); return a ? { kind: a.kind, ref: a.ref, source: a.source } : null; })()}
+                    value={String(params[f.key] || "")} onChange={(v) => setParams({ ...params, [f.key]: v })} />
                   : f.type === "text" ? <TextIn value={params[f.key]} onChange={(v) => setParams({ ...params, [f.key]: v })} />
                     : <NumIn value={params[f.key]} float={f.type === "float"} onChange={(v) => setParams({ ...params, [f.key]: v })} />}
                 {fieldHelp(f, params) && <div className="help">{fieldHelp(f, params)}</div>}
@@ -126,7 +129,7 @@ export function JobsPage({ name }: { name?: string }) {
       <div className="head"><h1>All jobs</h1><span className="sub">runs/ · {jobs?.length ?? "…"} jobs</span></div>
       <div className="card">
         <header><span className="t">Jobs</span><span className="spacer" /><div style={{ width: 180 }}>
-          <Select value={step} options={["all", "rule_based", "build_pipeline", "prediction", "code_filter", "audit", "train_bert", "flow_run", "fetch"]} onChange={setStep} /></div></header>
+          <Select value={step} options={["all", "split_data", "rule_based", "build_pipeline", "prediction", "code_filter", "audit", "train_bert", "flow_run", "notebook", "fetch"]} onChange={setStep} /></div></header>
         <div style={{ maxHeight: name ? 300 : undefined, overflow: "auto" }}><JobsTable jobs={jobs ? shown : null} sel={name} onPick={(n) => go(`#/jobs/${n}`)} /></div>
       </div>
       {name && <div className="mt"><JobDetail key={name} name={name} /></div>}

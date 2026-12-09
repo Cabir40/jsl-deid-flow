@@ -9,6 +9,9 @@ from deidflow import config as C
 
 # stage type -> the step it runs, its inputs (key, data kinds, min, max, edge role) and the kind of data it makes
 SPECS = {
+    # notes / a CoNLL / a pre-annotation -> train / test (/ dev) parts of the same kind ("out": the input's kind)
+    "split_data": {"label": "Data splitter", "step": "split_data", "icon": "⑃", "out": None,
+                   "inputs": [("data", ["notes", "conll", "preannotation"], 1, 1, None)]},
     # a rule set (models/rule_based/<name>/rules.yaml) built into its fitted annotator; its box feeds Build Pipeline
     "rule_based": {"label": "Rule-based model", "step": "rule_based", "icon": "R", "out": "rule_based", "inputs": []},
     "build_pipeline": {"label": "Build Pipeline", "step": "build_pipeline", "icon": "T", "out": "pipeline",
@@ -17,14 +20,16 @@ SPECS = {
     # Prediction: a pipeline's chunks for notes, a CoNLL or a pre-annotation; mode eval also scores them against the
     # CoNLL's / pre-annotation's labels (it replaced the Evaluate stage)
     "prediction": {"label": "Prediction", "step": "prediction", "icon": "▶", "out": "preannotation",
-                    "inputs": [("data", ["notes", "conll", "preannotation"], 1, 99, None), ("pipeline", ["pipeline", "base_pipeline"], 1, 1, None)]},
+                    # several pipelines: each one runs over each dataset (an output per pipeline and dataset), compared in the report
+                    "inputs": [("data", ["notes", "conll", "preannotation"], 1, 99, None), ("pipeline", ["pipeline", "base_pipeline"], 1, 9, None)]},
     "code_filter": {"label": "Code filter → CoNLL", "step": "code_filter", "icon": "⌫", "out": "conll",
                     "inputs": [("data", ["preannotation", "conll"], 1, 1, None)]},
     "audit": {"label": "PHI leak check", "step": "audit", "icon": "?", "out": None,
               "inputs": [("datasets", ["conll", "preannotation"], 1, 99, None)]},
     "train_bert": {"label": "Train ModernBERT", "step": "train_bert", "icon": "◆", "out": "bert",
-                   "inputs": [("base", ["bert"], 1, 1, None), ("train", ["conll"], 1, 99, "train"),
-                              ("eval", ["conll"], 0, 99, "eval")]},
+                   # pre-annotations too: the job makes each one a CoNLL first, as the Code filter stage does
+                   "inputs": [("base", ["bert"], 1, 1, None), ("train", ["conll", "preannotation"], 1, 99, "train"),
+                              ("eval", ["conll", "preannotation"], 0, 99, "eval")]},
 }
 # shown in the palette, not runnable yet
 COMING = {"label_checker": "Label checker → CoNLL", "merge_conll": "Merge CoNLLs", "train_spark_ner": "Train Spark NER"}
@@ -54,7 +59,7 @@ def app_path(cfg: dict, kind: str, ref: str) -> Path:
         return found[ref]
     return {"pipeline": C.place(cfg, "pipeline", ref), "preannotation": C.place(cfg, "preannotation", f"{ref}.parquet"),
             "bert": C.place(cfg, "bert", ref, "model"), "conll": C.place(cfg, "conll", f"{ref}.conll"),
-            "rule_based": C.place(cfg, "rule_based", ref)}[kind]
+            "rule_based": C.place(cfg, "rule_based", ref), "notes": C.place(cfg, "notes", f"{ref}.csv")}[kind]
 
 
 def _app_exists(kind: str, p: Path) -> bool:
@@ -137,7 +142,7 @@ def artifact(cfg: dict, kind: str, ref: str, source: str, cat: list[dict] | None
     for e in cat if cat is not None else catalog(cfg):
         if (e["kind"], e["ref"], e["source"]) == (kind, ref, source):
             return e
-    if source == "app" and kind in ("pipeline", "preannotation", "bert", "conll", "rule_based") and OUT_NAME_RE.match(str(ref or "")):
+    if source == "app" and kind in ("pipeline", "preannotation", "bert", "conll", "rule_based", "notes") and OUT_NAME_RE.match(str(ref or "")):
         p = app_path(cfg, kind, ref)
         return {"id": f"app:{kind}:{ref}", "kind": kind, "ref": ref, "source": source, "path": str(p),
                 "exists": _app_exists(kind, p), "detail": "not made yet"}
@@ -153,17 +158,32 @@ def _role_ok(want: str | None, role: str | None) -> bool:
     return (role or "train") == want
 
 
-def prediction_outputs(out: str, refs: list[str], split: str) -> list[list[str]]:
+def prediction_outputs(out: str, refs: list[str], split: str, pipes: list[str] | None = None) -> list[list[str]]:
     """a Prediction stage's output names, per dataset (same rule as web/src/stages.ts predictionOutputs): one dataset ->
-    <out> (split test_train: <out>_test, <out>_train); several -> <out>_<dataset> (+ _test / _train)"""
-    bases = [out] if len(refs) <= 1 else [f"{out}_{r}" for r in refs]
+    <out> (split test_train: <out>_test, <out>_train); several -> <out>_<dataset> (+ _test / _train). Several pipelines:
+    one list per pipeline and dataset (pipeline after pipeline), each named <out>_<pipeline>[_<dataset>][_test / _train]"""
+    outs = [out] if len(pipes or []) <= 1 else [f"{out}_{p}" for p in pipes]
+    bases = [o if len(refs) <= 1 else f"{o}_{r}" for o in outs for r in (refs or [""])]
     return [[f"{b}_test", f"{b}_train"] if split == "test_train" else [b] for b in bases]
 
 
-def prediction_job_outputs(p: dict) -> list[str]:
-    """a Prediction job's output names from its params: datasets[].outputs, or (older jobs) outputs / output"""
+def split_outputs(out: str, dev: bool) -> dict[str, str]:
+    """a Data splitter's output names (same rule as web/src/stages.ts splitOutputs)"""
+    return {"train": f"{out}_train", "test": f"{out}_test", **({"dev": f"{out}_dev"} if dev else {})}
+
+
+def prediction_job_outputs(p: dict, pipeline: str | None = None) -> list[str]:
+    """a Prediction job's output names from its params: datasets[].outputs ({part: name}, or with several pipelines
+    {pipeline: {part: name}}; `pipeline`: only that one's), or (older jobs) outputs / output"""
     if p.get("datasets"):
-        return [o for d in p["datasets"] for o in (d.get("outputs") or {}).values()]
+        out = []
+        for d in p["datasets"]:
+            o = d.get("outputs") or {}
+            if p.get("pipelines"):
+                out += [n for pn, parts in o.items() if pipeline in (None, pn) for n in parts.values()]
+            else:
+                out += list(o.values())
+        return out
     return list((p.get("outputs") or {}).values()) or ([p["output"]] if p.get("output") else [])
 
 
@@ -196,6 +216,27 @@ def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple
     out = str(P.get("output") or "").strip()
     if out and not OUT_NAME_RE.match(out):
         raise ValueError(f"save as: {out!r} is not a valid name (letters, digits, space _ . -; no / or leading .)")
+    if stage == "split_data":
+        a = inputs["data"][0]
+        out = out or f"{a['ref']}_split"                 # save as left empty: <input>_split (as the Flow names it)
+        if not a.get("path"):
+            raise ValueError(f"{a['ref']}: no file for this {a['kind']}")
+        try:
+            test, dev = float(P.get("test_pct") or 20), float(P.get("dev_pct") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("test % and dev %: numbers, e.g. 20 and 10")
+        if not (0 < test < 100 and 0 <= dev < 100 and test + dev < 100):
+            raise ValueError("test % and dev %: test above 0, and test + dev below 100 (train is the rest)")
+        strat = str(P.get("stratify") or "").strip()
+        if strat and a["kind"] == "conll":
+            raise ValueError("stratify: a CoNLL has no columns: leave it empty")
+        sp = {"input": {"name": a["ref"], "kind": a["kind"], "path": a["path"]}, "test_pct": test, "dev_pct": dev,
+              "stratify": strat or None, "seed": int(P.get("seed") or (cfg["data"].get("split") or {}).get("random_state") or 42),
+              "outputs": split_outputs(out, dev > 0), "output": out}
+        if P.get("existing") == "replace":
+            sp["existing"] = "replace"
+        shares = f"train {100 - test - dev:g}% · test {test:g}%" + (f" · dev {dev:g}%" if dev else "")
+        return "split_data", sp, f"split {a['ref']}: {shares}" + (f" · stratified by {strat}" if strat else "")
     if stage == "build_pipeline":
         if not out:
             raise ValueError("save as: a name is needed")
@@ -232,7 +273,10 @@ def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple
         return "code_filter", sp, f"code filter {a['ref']} -> {out}"
     if stage == "prediction":
         from . import labels as LB
-        pip, data = inputs["pipeline"][0], inputs["data"]
+        pips, data = inputs["pipeline"], inputs["data"]
+        pnames = [a["ref"] for a in pips]
+        if len(set(pnames)) < len(pnames):
+            raise ValueError("the same pipeline is connected twice")
         if not out:
             raise ValueError("save as: a name is needed")
         refs = [a["ref"] for a in data]
@@ -243,13 +287,23 @@ def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple
             if a["kind"] != "notes" and not a.get("path"):
                 raise ValueError(f"{a['ref']}: no file for this {a['kind']}")
         split, ev = P.get("split", "all"), P.get("mode") == "eval"
-        names = prediction_outputs(out, refs, split)
-        sp = {"datasets": [{"kind": a["kind"], "name": a["ref"], "path": a.get("path"),
-                            "outputs": dict(zip(["test", "train"], o)) if split == "test_train" else {"all": o[0]}}
-                           for a, o in zip(data, names)],
-              "split": split, "pipeline": LB.pipeline_ref(pip), "output": out, "mode": "eval" if ev else "predict",
+        multi = len(pips) > 1
+        names = prediction_outputs(out, refs, split, pnames if multi else None)   # pipeline after pipeline, dataset after dataset
+
+        def outs_of(i):                                  # dataset i's outputs: {part: name}, or per pipeline
+            one = lambda o: dict(zip(["test", "train"], o)) if split == "test_train" else {"all": o[0]}   # noqa: E731
+            return {pn: one(names[j * len(data) + i]) for j, pn in enumerate(pnames)} if multi else one(names[i])
+        use = P.get("use") or {}                         # {dataset name: '25%' | '300'}: a random part of it, before the split
+        for a in data:
+            LB.parse_use(use.get(a["ref"]))              # checked here ('', all, 100% = every note)
+        sp = {"datasets": [{"kind": a["kind"], "name": a["ref"], "path": a.get("path"), "outputs": outs_of(i),
+                            **({"use": str(use[a["ref"]]).strip()} if LB.parse_use(use.get(a["ref"])) else {})}
+                           for i, a in enumerate(data)],
+              "split": split, "pipeline": LB.pipeline_ref(pips[0]), "output": out, "mode": "eval" if ev else "predict",
               # batch size: no longer in the form; a stage that saved one keeps it (so a stopped run resumes), else config
               "batch_size": int(P.get("batch_size") or ((cfg.get("defaults") or {}).get("preannotation") or {}).get("batch_size") or 128)}
+        if multi:
+            sp["pipelines"] = [LB.pipeline_ref(a) for a in pips]   # each one over each dataset, in this order
         if int(P.get("repartition") or 0) > 0:
             sp["repartition"] = int(P["repartition"])    # Spark partitions per batch; else config.yaml spark.repartition
         if int(P.get("n_sample") or 0) > 0:
@@ -270,8 +324,10 @@ def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple
             lm = LB.clean_map(P.get("label_map"))
             if lm:
                 sp["label_map"] = lm
-        return "prediction", sp, f"prediction {out} ({', '.join(refs)})" + (" + evaluation" if ev else "") \
+        return "prediction", sp, f"prediction {out} ({', '.join(refs)})" + (f" × {len(pips)} pipelines" if multi else "") \
+            + (" + evaluation" if ev else "") \
             + (" (test + train)" if split == "test_train" else "") + (f" · N sample {sp['n_sample']}" if sp.get("n_sample") else "") \
+            + "".join(f" · use {d['name']} {d['use']}" for d in sp["datasets"] if d.get("use")) \
             + (f" · {len(lm)} labels mapped" if lm else "")
     if stage == "audit":
         ds = [{"name": a["ref"], "kind": "conll" if a["kind"] == "conll" else "preannotation", "path": a["path"]}
@@ -285,13 +341,13 @@ def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple
             raise ValueError("save as: a name is needed")
         for a in inputs["train"] + inputs.get("eval", []):
             if not a.get("path"):
-                raise ValueError(f"{a['ref']}: no file for this CoNLL")
+                raise ValueError(f"{a['ref']}: no file for this {'pre-annotation' if a['kind'] == 'preannotation' else 'CoNLL'}")
         b = inputs["base"][0]
         from . import labels as LB
         use = P.get("use") or {}                         # {CoNLL name: '25%' | '300'}: a random part of that CoNLL
 
         def item(a):
-            x = {"name": a["ref"], "path": a["path"]}
+            x = {"name": a["ref"], "path": a["path"], "kind": a["kind"]}   # kind preannotation: made a CoNLL by the job
             if LB.parse_use(use.get(a["ref"])):          # checked here; '', all, 100% = the whole file
                 x["use"] = str(use[a["ref"]]).strip()
             return x

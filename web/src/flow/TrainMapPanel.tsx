@@ -22,17 +22,22 @@ const NAME_RE = /^[A-Za-z0-9_.-]{1,60}$/;
  *  train: a data label mapped -> renamed in the training data; a model label mapped -> the model's output renamed / merged
  *  (mean of the merged rows) / dropped (O). eval: the map renames labels on both sides (ground truth and predictions)
  *  before scoring; O = not scored. Both into one custom name works too. Applied when the stage runs, on copies. */
-export function TrainMapPanel({ inputs, base, map, edit, onMap, mode = "train", ignore = [] }: {
+export function TrainMapPanel({ inputs, base, bases, map, edit, onMap, mode = "train", ignore = [] }: {
   inputs: { node: FlowNode; role: string }[]; base: FlowNode | null; map: Record<string, string>; edit: boolean;
   onMap: (m: Record<string, string>) => void; mode?: "train" | "eval"; ignore?: string[];
+  bases?: FlowNode[];                                     // eval with several pipelines: their labels together
 }) {
   const ev = mode === "eval";
   const other = ev ? "pipeline" : "model";
   const key = inputs.map((i) => `${i.node.kind}:${i.node.source}:${i.node.ref}`).join("|");
   const [stats] = usePoll(() => Promise.all(inputs.map((i) => api.labels(i.node.ref!, i.node.source || "config", i.node.kind || "conll").then((s) => s, () => null))), 0, [key]);
-  const [ml] = usePoll<any>(() => (!base?.ref ? Promise.resolve(null)
-    : ev ? api.pipelineLabels(base.ref, base.source || "config", base.kind || "pipeline") : api.modelLabels(base.ref, base.source || "config")),
-  0, [base?.ref, base?.source, base?.kind, mode]);
+  const pl = ev && bases && bases.length > 1 ? bases : null;
+  const [ml] = usePoll<any>(() => (pl
+    ? Promise.all(pl.map((b) => api.pipelineLabels(b.ref!, b.source || "config", b.kind || "pipeline").catch(() => null)))
+      .then((rs) => ({ labels: [...new Set(rs.flatMap((r) => r?.labels || []))] }))
+    : !base?.ref ? Promise.resolve(null)
+      : ev ? api.pipelineLabels(base.ref, base.source || "config", base.kind || "pipeline") : api.modelLabels(base.ref, base.source || "config")),
+  0, [base?.ref, base?.source, base?.kind, mode, (pl || []).map((b) => `${b.source}:${b.ref}`).join("|")]);
   const [modelOnly, setModelOnly] = useState(true);
   const known = useMemo(() => new Set<string>(ml?.labels || []), [ml]);
   const ign = useMemo(() => new Set(ignore), [ignore.join(",")]);

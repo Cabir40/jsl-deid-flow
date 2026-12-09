@@ -26,6 +26,7 @@ data/
   notes/            <name>.csv or .parquet with a text column
   conll/            <name>.conll
   preannotation/    <name>.parquet: pipeline predictions
+notebooks/          notebooks made from flows (📓 Notebook), and the job folders of their runs
 ```
 
 Each folder has a README saying what goes in and in which format. Anything copied into the right folder shows up on
@@ -37,18 +38,38 @@ rule sets' `rules.yaml` files are in git.
 | Screen / stage | What it does |
 |---|---|
 | **Flow** | The flow as a graph: data, models and stages as boxes. **Monitor** shows live status, progress and logs; **✎ Edit** adds (double-click or drag from the palette), connects, moves and deletes them. **▶ Run flow** runs every stage that isn't done, in order. |
-| **1 · Rule-based model** | Builds a rule set (regex, contextual or phrases) into its Spark NLP annotator, saves it in `models/rule_based/<name>/` and tries it on an example note. In the Flow, connect its rule set box to Build Pipeline. |
-| **2 · Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus any number of **rule sets** as rule stages. Saved as a pipeline and tested on an example note. |
-| **3 · Prediction** | Runs a pipeline over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; N sample. Each dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels: found, recall, precision, F1, exact F1 and leaked chunks per label, with every miss and false positive shown in its text. A label map aligns the two label sets. |
-| **4 · Code filter** | Label clean-up: identifier-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to `O`; writes a cleaned CoNLL. |
-| **5 · PHI leak check** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
-| **6 · Train ModernBERT** | Fine-tunes a ModernBERT PHI NER model on CoNLL files, with a label map; loss and F1 charts. |
+| **1 · Data splitter** | Splits notes, a CoNLL or a pre-annotation into train / test (/ dev) parts of the same kind by percentage, optionally **stratified by a column** (each value keeps its share in every part). Identical note texts always stay in one part, a CoNLL is split by note, and the same seed gives the same parts. |
+| **2 · Rule-based model** | Builds a rule set (regex, contextual or phrases) into its Spark NLP annotator, saves it in `models/rule_based/<name>/` and tries it on an example note. In the Flow, connect its rule set box to Build Pipeline. |
+| **3 · Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus any number of **rule sets** as rule stages. Saved as a pipeline and tested on an example note. |
+| **4 · Prediction** | Runs one or more pipelines over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; a sample of each dataset (`25%`, `300` notes). Each pipeline × dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels: a **pipeline vs dataset** matrix (F1, recall, precision, found or leaked), per-label comparison of the pipelines, a **classification report** (per label + micro / macro / weighted averages, found and leaked chunks) and a span-level **confusion matrix**, with every miss and false positive shown in its text. A label map aligns the label sets; map a label to `O` to leave it out of the scores. |
+| **5 · Code filter** | Label clean-up: identifier-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to `O`; writes a cleaned CoNLL. |
+| **6 · PHI leak check** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
+| **7 · Train ModernBERT** | Fine-tunes a ModernBERT PHI NER model on CoNLL files or pre-annotations (made a CoNLL first, as Code filter does), with a label map and an optional sample of each input (`25%`, `300` notes); loss and F1 charts. |
 | **View data** | Any notes file, CoNLL or pre-annotation, note by note, with its labels highlighted; search and label filter. |
 | **Data & models · All jobs · Config** | What is imported and made, every job with its log, the settings and credentials. |
 
 The round: **(Rule-based models →) Build Pipeline → Prediction → Code filter → Train ModernBERT → a new model → the next
 Build Pipeline**;
 the PHI leak check and Prediction's evaluation mode check any step.
+
+### A flow as a notebook
+
+**📓 Notebook** on the Flow page makes a Jupyter notebook of the flow as saved, in `notebooks/` in the app home: every
+stage in flow order, each with the job settings the flow starts it with (from the same server code) and the stage's
+own step code (`steps/<step>.py`) copied into the cells. It saves the same pipelines, predictions and models as a flow
+run. Outputs get a suffix (`_nb` by default), so they are saved next to the flow's outputs and can be compared; you
+can also keep the flow's own names. The dialog shows the notebook cell by cell, offers it as `.ipynb` to download, and
+**▶ Run notebook** runs it as a job in the app's Python (nbclient + ipykernel), writing each cell's output into the
+notebook; with Docker, **Open in JupyterLab** opens it in JupyterLab to edit and run it cell by cell. In a notebook all
+stages share one Python process and one Spark session; a flow run starts one process per stage and skips the stages
+that are done.
+
+### Renaming data and models
+
+In **✎ Edit**, a data or model box has a **name** field: **Rename** renames its file or folder in the app home, its
+library entry, the boxes that use it in every flow and the "save as" of the stage that makes it; pipelines built with
+a renamed ModernBERT model are pointed at the new folder. A dialog lists all of it first. Not renamed this way:
+config.yaml entries, JSL pretrained pipelines, rule sets, and a Prediction's outputs (named after its "save as").
 
 ### Rule stages
 
@@ -103,6 +124,12 @@ docker compose up -d --build
 Open <http://localhost:8501>. Compose publishes the port on this machine only; from another computer use an SSH tunnel
 (`ssh -L 8501:localhost:8501 user@machine`). Everything the app keeps (config, data, models, results) lives in the
 `deidflow-data` volume (`/data` in the container).
+
+JupyterLab runs next to the app in the same container, on <http://localhost:8888> (`JUPYTER_PORT` for another port,
+`JUPYTER=0` to turn it off). Its kernel is the app's own Python, its files are the app home (`notebooks/`, `models/`,
+`data/`), and it asks for a token, made on the first start and kept in the volume (`secrets/jupyter_token`); the
+app's notebook dialog opens it with the token. Forward port 8888 as well when you use an SSH tunnel. The app itself
+has no login, so anyone who can open the app can also get this token: keep both ports on this machine / your tunnel.
 
 ## Quick start without Docker
 

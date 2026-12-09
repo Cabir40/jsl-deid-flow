@@ -1,6 +1,7 @@
 import type { Config, FlowEdge, FlowNode } from "./api";
 
-export interface Field { key: string; label: string; type: "text" | "int" | "float" | "select"; options?: string[]; help?: string; def: (c: Config) => any;
+// type column: a column of the stage's input (components/columns ColumnSelect)
+export interface Field { key: string; label: string; type: "text" | "int" | "float" | "select" | "column"; options?: string[]; help?: string; def: (c: Config) => any;
   show?: (params: Record<string, any>) => boolean;                        // only shown when this is true
   optionLabels?: Record<string, string>; helpFn?: (params: Record<string, any>) => string }
 /** a select field's options as {value, label}; an older value not in the list stays selectable */
@@ -15,7 +16,24 @@ export const shown = (f: Field, params: Record<string, any>) => !f.show || f.sho
 const D = (c: Config, sec: string) => (c.defaults && c.defaults[sec]) || {};
 
 // the parameters of each stage type (inputs come from the flow's connections, or the pickers on a stage page)
+const pct = (v: any, d: number) => (v === undefined || v === "" || isNaN(Number(v)) ? d : Number(v));
+const shares = (p: Record<string, any>) => {
+  const t = pct(p.test_pct, 20), d = pct(p.dev_pct, 0);
+  return t <= 0 || t + d >= 100 ? "test above 0, test + dev below 100" : `train ${+(100 - t - d).toFixed(2)}% · test ${t}%${d ? ` · dev ${d}%` : ""}`;
+};
+
 export const FIELDS: Record<string, Field[]> = {
+  split_data: [
+    { key: "test_pct", label: "test %", type: "float", def: () => 20, helpFn: (p) => `${shares(p)} · train is the rest` },
+    { key: "dev_pct", label: "dev % (0 = no dev part)", type: "float", def: () => 0, helpFn: (p) => shares(p) },
+    { key: "stratify", label: "stratify by column (optional)", type: "column", def: () => "",
+      help: "each value of the column keeps its share in every part (notes, pre-annotations); empty = a random split" },
+    { key: "seed", label: "seed", type: "int", def: (c) => c.split?.random_state ?? 42, help: "the same input, shares and seed give the same parts" },
+    { key: "existing", label: "outputs that exist", type: "select", options: ["stop", "replace"], optionLabels: { stop: "stop (keep them)", replace: "replace them" },
+      def: () => "stop", help: "a run again writes the parts again only with replace" },
+    { key: "output", label: "save as (empty = <input>_split)", type: "text", def: () => "",
+      helpFn: (p) => `→ ${Object.values(splitOutputs(p.output || "<input>_split", pct(p.dev_pct, 0) > 0)).join(", ")} · the input's kind (notes, CoNLL or pre-annotation); identical note texts stay in one part` },
+  ],
   // the rule set is picked from a list (components/rules RuleSetSelect); its name is the stage's output
   rule_based: [
     { key: "output", label: "rule set", type: "text", show: () => false, def: () => "name_cues" },
@@ -35,8 +53,9 @@ export const FIELDS: Record<string, Field[]> = {
     { key: "mode", label: "mode", type: "select", options: ["predict", "eval"], optionLabels: { predict: "prediction only", eval: "prediction + evaluation" },
       helpFn: (p) => p.mode === "eval" ? "predictions, then scores against the input's labels: the input needs ground truth, so a CoNLL or a pre-annotation, not notes" : "the pipeline's predictions only; any input: notes, a CoNLL or a pre-annotation",
       def: () => "predict" },
-    { key: "n_sample", label: "N sample (0 = all notes)", type: "int", def: () => 0,
-      helpFn: (p) => Number(p.n_sample) > 0 ? `a random sample of ${p.n_sample} notes from the input, taken before the split; the same N gives the same notes` : "every note of the input" },
+    { key: "n_sample", label: "N sample, every dataset (0 = all)", type: "int", def: () => 0,
+      helpFn: (p) => (Number(p.n_sample) > 0 ? `a random sample of ${p.n_sample} notes from each dataset, taken before the split; the same N gives the same notes`
+        : "every note of each dataset") + " · in the Flow, the \"use\" line under a dataset sets its own part (25% or 300) and wins" },
     { key: "split", label: "split", type: "select", options: ["all", "test_train"], optionLabels: { all: "all", test_train: "test - train" },
       helpFn: (p) => p.split === "test_train" ? "the notes are split; both parts are pre-annotated, one after the other" : "every note, no split",
       def: () => "all" },
@@ -44,11 +63,10 @@ export const FIELDS: Record<string, Field[]> = {
       help: "share of the notes in the test part; train = the rest (0.25 → 25% test, 75% train)", def: (c) => c.split?.test_size ?? 0.25 },
     { key: "repartition", label: "partitions (0 = auto)", type: "int", def: () => 0,
       helpFn: (p) => Number(p.repartition) > 0 ? `${p.repartition} Spark partitions per batch` : "auto: config.yaml spark.repartition (2 × CPUs)" },
-    { key: "ignore", label: "ignored labels (both sides)", type: "text", show: (p) => p.mode === "eval", def: () => "ICD10_CODE, CPT_CODE, PROBLEM, TEST, TREATMENT, PROFESSION, ORGANIZATION",
-      help: "dropped from the ground truth and the predictions before scoring (non-PHI labels); comma separated, empty = score every label" },
     { key: "output", label: "save as (data/preannotation/…)", type: "text", def: () => "pred_new",
       helpFn: (p) => (p.split === "test_train" ? `→ ${p.output || "…"}_test and ${p.output || "…"}_train` : `→ ${p.output || "…"}`)
-        + ` · several datasets: one output each, ${p.output || "…"}_<dataset>${p.split === "test_train" ? "_test / _train" : ""}` },
+        + ` · several datasets: one output each, ${p.output || "…"}_<dataset>${p.split === "test_train" ? "_test / _train" : ""}`
+        + ` · several pipelines: each one over each dataset, ${p.output || "…"}_<pipeline>_…` },
   ],
   audit: [
     { key: "size", label: "window (chars)", type: "int", def: (c) => D(c, "audit").size ?? 1200 },
@@ -71,20 +89,28 @@ export const FIELDS: Record<string, Field[]> = {
 
 /** a Prediction stage's output names per dataset (same rule as server/stages.py prediction_outputs): one dataset ->
  *  <out> (test - train: <out>_test, <out>_train); several -> <out>_<dataset> (+ _test / _train) */
-export function predictionOutputs(out: string, refs: string[], split?: string): string[][] {
-  const bases = refs.length <= 1 ? [out] : refs.map((r) => `${out}_${r}`);
+/** a Data splitter's output names (same rule as server/stages.py split_outputs) */
+export function splitOutputs(out: string, dev: boolean): Record<string, string> {
+  return { train: `${out}_train`, test: `${out}_test`, ...(dev ? { dev: `${out}_dev` } : {}) };
+}
+/** a Prediction's output names (same rule as server/stages.py prediction_outputs); several pipelines: one list per
+ *  pipeline and dataset, <out>_<pipeline>[_<dataset>][_test / _train] */
+export function predictionOutputs(out: string, refs: string[], split?: string, pipes?: string[]): string[][] {
+  const outs = (pipes || []).length <= 1 ? [out] : pipes!.map((p) => `${out}_${p}`);
+  const bases = outs.flatMap((o) => (refs.length <= 1 ? [o] : refs.map((r) => `${o}_${r}`)));
   return bases.map((b) => (split === "test_train" ? [`${b}_test`, `${b}_train`] : [b]));
 }
 export const PREDICTION_INPUTS = ["notes", "conll", "preannotation"];
 
-export const STAGE_ORDER = ["rule_based", "build_pipeline", "prediction", "code_filter", "audit", "train_bert"];
+export const STAGE_ORDER = ["split_data", "rule_based", "build_pipeline", "prediction", "code_filter", "audit", "train_bert"];
 export const STAGE_PAGE: Record<string, { title: string; n: string; blurb: string }> = {
-  rule_based: { title: "Rule-based models", n: "1", blurb: "A rule set (regex, contextual or phrases; models/rule_based/<name>/rules.yaml) built into its Spark NLP annotator: RegexMatcherInternal, ContextualParser or TextMatcherInternal. The fitted model is saved next to its rules and tried on an example note; in the Flow, connect its box to Build Pipeline to add it to a pipeline." },
-  build_pipeline: { title: "Build Pipeline", n: "2", blurb: "A JSL de-id pipeline (or a saved one) as the base, + optionally a trained ModernBERT model as its NER stage, + rule sets as rule stages; saved as a pipeline and tested on an example note." },
-  prediction: { title: "Prediction", n: "3", blurb: "A pipeline labels notes, a CoNLL (its text rebuilt from the tokens) or a pre-annotation, batch by batch. Every finished batch is saved at once; the same output name continues at the first missing batch. Mode prediction + evaluation also scores the predictions against a CoNLL's or pre-annotation's labels: found, recall, precision, F1 and leaked chunks per label, with every miss and false positive in its text. The label map is in the flow." },
-  code_filter: { title: "Code filter", n: "4", blurb: "Label audit (vendor/code_filter.py): ID-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to O. Writes a cleaned CoNLL (gold format) for training, and codes_removed.csv." },
-  audit: { title: "PHI leak check", n: "5", blurb: "Windowed PHI leak check with the guard (DM) model: masked text is cut into overlapping windows, each one is scored, and a note is flagged when any window has P(leak) ≥ the threshold." },
-  train_bert: { title: "Training", n: "6", blurb: "Fine-tune a ModernBERT PHI NER model with vendor/finetune_phi.py on CoNLL files (config, library, or cleaned by the app)." },
+  split_data: { title: "Data splitter", n: "1", blurb: "Notes, a CoNLL or a pre-annotation → train / test (/ dev) parts of the same kind, by percentage; optionally stratified by a column so each value keeps its share in every part. Identical note texts always stay in one part (no note in two parts); a CoNLL is split by note. The same input, shares and seed give the same parts." },
+  rule_based: { title: "Rule-based models", n: "2", blurb: "A rule set (regex, contextual or phrases; models/rule_based/<name>/rules.yaml) built into its Spark NLP annotator: RegexMatcherInternal, ContextualParser or TextMatcherInternal. The fitted model is saved next to its rules and tried on an example note; in the Flow, connect its box to Build Pipeline to add it to a pipeline." },
+  build_pipeline: { title: "Build Pipeline", n: "3", blurb: "A JSL de-id pipeline (or a saved one) as the base, + optionally a trained ModernBERT model as its NER stage, + rule sets as rule stages; saved as a pipeline and tested on an example note." },
+  prediction: { title: "Prediction", n: "4", blurb: "A pipeline labels notes, a CoNLL (its text rebuilt from the tokens) or a pre-annotation, batch by batch. Every finished batch is saved at once; the same output name continues at the first missing batch. Mode prediction + evaluation also scores the predictions against a CoNLL's or pre-annotation's labels: found, recall, precision, F1 and leaked chunks per label, with every miss and false positive in its text. The label map is in the flow." },
+  code_filter: { title: "Code filter", n: "5", blurb: "Label audit (vendor/code_filter.py): ID-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to O. Writes a cleaned CoNLL (gold format) for training, and codes_removed.csv." },
+  audit: { title: "PHI leak check", n: "6", blurb: "Windowed PHI leak check with the guard (DM) model: masked text is cut into overlapping windows, each one is scored, and a note is flagged when any window has P(leak) ≥ the threshold." },
+  train_bert: { title: "Training", n: "7", blurb: "Fine-tune a ModernBERT PHI NER model with vendor/finetune_phi.py on CoNLL files or pre-annotations (made a CoNLL first, as the Code filter stage does)." },
 };
 
 export function defaults(stage: string, c: Config | null): Record<string, any> {
@@ -105,7 +131,7 @@ export const KIND_BG: Record<string, string> = {
 };
 export const KIND_IC: Record<string, string> = { notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", bert: "BRT", guard: "GRD", rule_based: "RUL" };
 /** kinds a stage can make (data nodes of these kinds get an input handle) */
-export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll", "rule_based"]);
+export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll", "rule_based", "notes"]);
 
 /** what a stage still needs, from the flow's edges (same rule as server/stages.py `missing`) */
 export function missingInputs(c: Config | null, stage: string, nodeId: string, nodes: Record<string, FlowNode>, edges: FlowEdge[]): string[] {

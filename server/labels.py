@@ -87,16 +87,12 @@ def parse_use(v) -> tuple[str, float] | None:
     return ("n", n)
 
 
-def sample_conll(src: Path, dst: Path, use: tuple[str, float], seed: int = 13) -> dict:
-    """a random part of a CoNLL -> dst (the kept units in their file order). The unit is a note (-DOCSTART- block); a
-    file with fewer than 2 notes is sampled by sentence (its -DOCSTART- line kept on top). A number counts notes, or
-    sentences in a file sampled by sentence"""
-    import random
-    lines = Path(src).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+def conll_units(lines: list[str]) -> tuple[list[str], list[list[str]], str]:
+    """a CoNLL's lines (with their line ends) -> (lines before the first unit, units, "notes" | "sentences"): a unit is
+    a note (-DOCSTART- block), or a sentence when the file has fewer than 2 notes (its -DOCSTART- line then stays on top)"""
     n_doc = sum(1 for x in lines if x.startswith("-DOCSTART-"))
     head, units, cur = [], [], None
     if n_doc >= 2:                                       # notes: a -DOCSTART- line starts one
-        unit = "notes"
         for x in lines:
             if x.startswith("-DOCSTART-"):
                 cur = [x]; units.append(cur)
@@ -104,35 +100,47 @@ def sample_conll(src: Path, dst: Path, use: tuple[str, float], seed: int = 13) -
                 head.append(x)
             else:
                 cur.append(x)
-    else:                                                # sentences: a blank line ends one
-        unit = "sentences"
-        for x in lines:
-            if x.startswith("-DOCSTART-"):
+        return head, units, "notes"
+    for x in lines:                                      # sentences: a blank line ends one
+        if x.startswith("-DOCSTART-"):
+            head.append(x)
+            continue
+        if not x.strip():
+            if cur:
+                cur.append(x); cur = None
+            elif units:
+                units[-1].append(x)                      # extra blank lines stay with the sentence before
+            else:
                 head.append(x)
-                continue
-            if not x.strip():
-                if cur:
-                    cur.append(x); cur = None
-                elif units:
-                    units[-1].append(x)                  # extra blank lines stay with the sentence before
-                else:
-                    head.append(x)
-                continue
-            if cur is None:
-                cur = []; units.append(cur)
-            cur.append(x)
+            continue
+        if cur is None:
+            cur = []; units.append(cur)
+        cur.append(x)
+    return head, units, "sentences"
+
+
+def write_conll_units(dst: Path, head: list[str], units: list[list[str]]) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with open(dst, "w", encoding="utf-8") as f:
+        f.writelines(head)
+        for u in units:
+            f.writelines(u)
+            if u and u[-1].strip():                      # the last unit of the file may end without a blank line
+                f.write("\n")
+
+
+def sample_conll(src: Path, dst: Path, use: tuple[str, float], seed: int = 13) -> dict:
+    """a random part of a CoNLL -> dst (the kept units in their file order). The unit is a note (-DOCSTART- block); a
+    file with fewer than 2 notes is sampled by sentence (its -DOCSTART- line kept on top). A number counts notes, or
+    sentences in a file sampled by sentence"""
+    import random
+    lines = Path(src).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    head, units, unit = conll_units(lines)
     total = len(units)
     k = max(1, int(total * use[1] / 100 + 0.5)) if use[0] == "pct" else int(use[1])   # half up, as the page shows it
     k = min(k, total)
     keep = sorted(random.Random(seed).sample(range(total), k)) if k < total else list(range(total))
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    with open(dst, "w", encoding="utf-8") as f:
-        f.writelines(head)
-        for i in keep:
-            u = units[i]
-            f.writelines(u)
-            if u and u[-1].strip():                      # the last unit of the file may end without a blank line
-                f.write("\n")
+    write_conll_units(dst, head, [units[i] for i in keep])
     return {"unit": unit, "total": total, "kept": len(keep), "path": str(dst)}
 
 
@@ -165,13 +173,21 @@ def apply_map(src: Path, dst: Path, m: dict) -> dict:
     return {"tags_changed": n_changed, "path": str(dst)}
 
 
+def mapped_dst(cfg: dict, src: Path, m: dict) -> Path:
+    """where the mapped copy of src for this map is kept (nothing is made)"""
+    m = clean_map(m)
+    if not m:
+        return Path(src)
+    h = hashlib.sha1((str(Path(src).resolve()) + json.dumps(m, sort_keys=True)).encode()).hexdigest()[:10]
+    return C.place(cfg, "conll", "_mapped", f"{Path(src).stem}__{h}.conll")
+
+
 def mapped_path(cfg: dict, src: Path, m: dict) -> Path:
     """the mapped copy of src for this map (made now if missing or older than src)"""
     m = clean_map(m)
     if not m:
         return Path(src)
-    h = hashlib.sha1((str(Path(src).resolve()) + json.dumps(m, sort_keys=True)).encode()).hexdigest()[:10]
-    dst = C.place(cfg, "conll", "_mapped", f"{Path(src).stem}__{h}.conll")
+    dst = mapped_dst(cfg, src, m)
     if not dst.exists() or dst.stat().st_mtime < Path(src).stat().st_mtime:
         apply_map(Path(src), dst, m)
     return dst
@@ -329,10 +345,10 @@ def pipeline_labels(cfg: dict, art: dict) -> dict:
             p = J.info(jd).get("params") or {}
         except (OSError, ValueError):
             continue
-        if p.get("pipeline") != pk:
+        if pk not in (p.get("pipelines") or [p.get("pipeline")]):
             continue
         from . import stages as S_
-        outs = S_.prediction_job_outputs(p)
+        outs = S_.prediction_job_outputs(p, pk.get("name") if p.get("pipelines") else None)
         for o in outs:
             d = C.place(cfg, "preannotation", f"{o}.parquet", make=False)
             if d.is_dir() and any(d.glob("*.parquet")):

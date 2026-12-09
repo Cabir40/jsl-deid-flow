@@ -78,6 +78,11 @@ def start_spark(cfg: dict):
     os.environ.setdefault("PYSPARK_PYTHON", sys.executable)   # Spark's Python workers (ModernBERT stages) use this env
     os.environ["OMP_NUM_THREADS"] = str(C.threads(cfg, "spark_python_workers") or 1)   # torch threads per Spark Python worker
     os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+    from pyspark.sql import SparkSession
+    active = SparkSession.getActiveSession()
+    if active is not None:     # a notebook of a flow: its stages share one session (a 2nd sparknlp_jsl.start fails)
+        print("Spark: the session already running in this Python process (started by an earlier stage)", flush=True)
+        return active
     import fcntl
     import sparknlp_jsl
     params = C.spark_params(cfg)

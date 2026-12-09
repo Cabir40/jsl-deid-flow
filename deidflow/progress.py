@@ -18,11 +18,13 @@ AUDIT_DATASET = re.compile(r"^={5,} (\S+) \((\w+):")
 TEACHER_LOADED = re.compile(r"^loaded (\S+): (\d+) stages")
 TEACHER_EXAMPLE = re.compile(r"^example note: (\d+) chunks")
 FLOW_STAGE = re.compile(r"^\[flow\] (.*)$")
-STEP_RESULT = re.compile(r"^\[(build_pipeline|code_filter|rule_based)\] (.*)$")
+STEP_RESULT = re.compile(r"^\[(build_pipeline|code_filter|rule_based|split_data)\] (.*)$")
 EVAL_RESULT = re.compile(r"^\[evaluate\] (.+?): (F1 .*)$")
 FETCH = re.compile(r"^\[fetch\] ([\d.]+) (GB|MB)(?: / ([\d.]+) (GB|MB))? \| file (\d+)/(\d+)")
 FETCH_DONE = re.compile(r"^\[fetch\] (\S+ '[^']+' -> .*|linked .*)$")
 FETCH_WARN = re.compile(r"^\[fetch\] WARNING: (.*)$")
+NB_CELL = re.compile(r"^\[notebook\] cell (\d+)/(\d+) · (.*)$")
+NB_END = re.compile(r"^\[notebook\] (done|failed|stopped)(?:: (.*))?$")
 ERROR = re.compile(r"(Error|Exception|Traceback|Killed|OutOfMemory|failed)")
 
 
@@ -105,7 +107,8 @@ def parse(step: str, text: str, params: dict | None = None) -> dict:
             if c["left"] and c["done"] < c["total"]:
                 text_ += f" · about {c['left']} h left"
             pp = params or {}                        # parts: per dataset, all or test + train
-            n_parts = max(1, len(pp.get("datasets") or [1])) * (2 if pp.get("split") == "test_train" else 1)
+            n_parts = max(1, len(pp.get("datasets") or [1])) * (2 if pp.get("split") == "test_train" else 1) \
+                * max(1, len(pp.get("pipelines") or [1]))   # several pipelines: each one over each dataset
             if max(n_parts, len(parts)) > 1:
                 text_ = f"part {len(parts)}/{max(n_parts, len(parts))} · " + text_
             out["progress"] = {"done": c["done"], "total": c["total"], "pct": c["done"] / max(1, c["total"]), "text": text_}
@@ -159,6 +162,20 @@ def parse(step: str, text: str, params: dict | None = None) -> dict:
             out["result"] = d.group(1)[:160]
         if w:
             out["result"] = (out["result"] or "") + " · ⚠ " + w.group(1)
+
+    elif step == "split_data":
+        r = _last(STEP_RESULT, L)
+        if r:
+            out["result"] = r.group(2).split(" -> ")[0]
+
+    elif step == "notebook":
+        c, e = _last(NB_CELL, L), _last(NB_END, L)
+        if c:
+            a, b = int(c.group(1)), int(c.group(2))
+            done = b if e and e.group(1) == "done" else a - 1
+            out["progress"] = {"done": done, "total": b, "pct": done / max(1, b), "text": f"cell {a}/{b} · {c.group(3)}"}
+        if e:
+            out["result"] = e.group(2) or e.group(1)
 
     elif step == "flow_run":
         st = _last(FLOW_STAGE, L)

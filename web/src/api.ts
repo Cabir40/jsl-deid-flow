@@ -3,6 +3,18 @@
 export type JobStatus = "running" | "done" | "failed" | "stopped";
 export interface Progress { done: number; total: number; pct: number; text: string }
 export interface Res { t: number; cpu_pct: number; ram_used_gb: number; ram_total_gb: number; job_cores: number; job_cpu_pct: number; job_ram_gb: number; job_procs: number }
+export interface RenamePlan {
+  kind: string; old: string; new: string; source: string; move: [string, string] | null; library: boolean; done?: boolean;
+  flows: { flow: string; boxes: number; save_as: string[]; feeds: string[] }[]; relink: { pipeline: string }[];
+}
+export interface NbSummary {
+  name: string; flow: string | null; made: number | null; suffix: string; cells: number; ran: number; error: boolean; size: number;
+  stages: { node: string; name: string; step: string; outputs: string[] }[]; skipped: { name: string; why: string }[];
+  run?: { job: string; status: string; started: number; finished?: number } | null; job?: string | null; broken?: boolean;
+}
+export interface NbOutput { output_type: string; name?: string; text?: string | string[]; data?: Record<string, any>; ename?: string; evalue?: string; traceback?: string[] }
+export interface NbCell { cell_type: "markdown" | "code" | "raw"; source: string | string[]; metadata?: any; outputs?: NbOutput[]; execution_count?: number | null }
+export interface Notebook { cells: NbCell[]; metadata: any }
 export interface Job {
   name: string; step: string; label: string; params: any; status: JobStatus; started: number | null; duration: number;
   progress: Progress | null; result: string | null; error: string | null; flow?: { flow: string; node: string } | null;
@@ -27,8 +39,11 @@ export interface EvalScore { label: string; support: number; found: number | nul
   F1_exact: number | null; n_pred: number; leaked_chunks: number; leaked_tokens: number; leaked_chars: number }
 export interface EvalDataset { k: number; name: string; kind: string; path: string; output?: string; notes: number; text_rebuilt: boolean; seconds: number;
   gold_chunks: number; pred_chunks: number; raw_gold: Record<string, number>; raw_pred: Record<string, number>; scores: EvalScore[];
-  errors: Record<string, number>; stem: string }
-export interface EvalReport { pipeline?: { kind: string; name: string }; chunk_col?: string; label_map?: Record<string, string>; ignore?: string[];
+  errors: Record<string, number>; stem: string;
+  pipeline?: string; dataset?: string;                    // several pipelines: which one made this entry
+  averages?: Record<"macro" | "weighted", { P: number | null; R: number | null; F1: number | null; support: number }>;
+  confusion?: { labels: string[]; matrix: number[][] } }
+export interface EvalReport { pipeline?: { kind: string; name: string }; pipelines?: { kind: string; name: string }[]; chunk_col?: string; label_map?: Record<string, string>; ignore?: string[];
   datasets: EvalDataset[]; pending?: boolean }
 export interface EvalError { status: string; doc_id: string; start: number; end: number; label: string; raw_label: string; text: string;
   source: string; other: string; left: string; right: string }
@@ -83,6 +98,18 @@ export const api = {
   jobs: (step?: string) => req<Job[]>("/api/jobs" + (step ? `?step=${e(step)}` : "")),
   job: (name: string, lines = 200) => req<Job>(`/api/jobs/${e(name)}?lines=${lines}`),
   stop: (name: string) => req<Job>(`/api/jobs/${e(name)}/stop`, send("POST")),
+  version: () => req<{ build: string | null }>("/api/version"),
+  columns: (kind: string, ref: string, source: string) =>
+    req<{ columns: { name: string; distinct: number; top: [string, number][] }[] }>(`/api/columns?kind=${e(kind)}&ref=${e(ref)}&source=${e(source)}`),
+  rename: (b: { kind: string; ref: string; source: string; new: string; dry?: boolean }) => req<RenamePlan>("/api/library/rename", send("POST", b)),
+  // notebooks of a flow (server/notebook.py), and JupyterLab next to the app (Docker)
+  jupyter: () => req<{ up: boolean; port: number; token: string | null; root: string }>("/api/jupyter"),
+  notebooks: (flow?: string) => req<NbSummary[]>(`/api/notebooks${flow ? `?flow=${e(flow)}` : ""}`),
+  notebook: (name: string) => req<{ summary: NbSummary; notebook: Notebook }>(`/api/notebooks/${e(name)}`),
+  makeNotebook: (flow: string, suffix: string) => req<NbSummary>(`/api/flows/${e(flow)}/notebook`, send("POST", { suffix })),
+  runNotebook: (name: string) => req<Job>(`/api/notebooks/${e(name)}/run`, send("POST")),
+  deleteNotebook: (name: string) => req<{ ok: boolean }>(`/api/notebooks/${e(name)}`, send("DELETE")),
+  notebookFileUrl: (name: string) => `/api/notebooks/${e(name)}/file`,
   startStage: (stage: string, body: { inputs: Record<string, string[]>; params: any; label?: string }) => req<Job>(`/api/stages/${e(stage)}/start`, send("POST", body)),
   auditWindows: (job: string, ds: string, offset = 0, limit = 200) =>
     req<{ total: number; docs?: number; rows: { i: number; doc_id: string; p_leak: number; start: number; end: number; window: string }[] }>(`/api/jobs/${e(job)}/audit/${e(ds)}/windows?offset=${offset}&limit=${limit}`),

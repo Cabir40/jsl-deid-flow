@@ -206,3 +206,34 @@ def note(kind: str, p: Path, i: int) -> dict:
     out["length"] = len(out["text"])
     out["labels"] = dict(Counter(s["label"] for s in out["spans"]).most_common())
     return out
+
+
+# ---------------------------------------------------------------- columns (the Data splitter's stratify picker)
+
+def _columns(kind: str, p: Path) -> list[dict]:
+    """the plain columns of notes / a pre-annotation (not text, not annotations): name, distinct values, the commonest"""
+    import collections
+    if kind == "notes" and not (p.suffix == ".parquet" or p.is_dir()):
+        import pandas as pd
+        df = pd.read_csv(p)
+        data = {str(c): df[c].tolist() for c in df.columns if str(c) != "text"}
+    else:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        files = _files(p)
+        schema = pq.ParquetFile(files[0]).schema_arrow
+        plain = [f.name for f in schema if f.name not in ("text", "masked", "obfuscated", "batch")
+                 and not (pa.types.is_nested(f.type) or pa.types.is_binary(f.type))]
+        tabs = [pq.read_table(f, columns=plain) for f in files]
+        data = {c: [v for t in tabs for v in t.column(c).to_pylist()] for c in plain}
+    out = []
+    for c, vals in data.items():
+        cnt = collections.Counter("(empty)" if v is None or str(v) in ("", "nan") else str(v) for v in vals)
+        out.append({"name": c, "distinct": len(cnt), "top": [[v, n] for v, n in cnt.most_common(4)]})
+    return out
+
+
+def columns(kind: str, p: Path) -> list[dict]:
+    if kind not in ("notes", "preannotation"):
+        return []
+    return _cached(f"columns:{kind}", p, lambda q: _columns(kind, q))
