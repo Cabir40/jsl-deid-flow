@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { RulePicker, RuleSetsCard } from "../components/rules";
+import { RulePicker, RuleSetsCard, RuleSetSelect } from "../components/rules";
 import { api, type Job } from "../api";
 import { JobDetail, JobsTable, PreannotationBrowser } from "../components/jobs";
 import { Chart, NumIn, Picks, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
@@ -83,7 +83,8 @@ export function StagePage({ stage }: { stage: string }) {
         <header><span className="t">New {spec.label.toLowerCase()} job</span><span className="m">or add it to the Flow</span><span className="spacer" />
           <button className="btn primary" disabled={busy} onClick={start}>▶ Start</button></header>
         <div className="body">
-          <div className="form" style={{ gridTemplateColumns: `repeat(${Math.min(3, spec.inputs.length)}, minmax(0, 1fr))` }}>
+          {stage === "rule_based" && <RuleSetSelect value={String(params.output || "")} edit onChange={(v) => setParams({ ...params, output: v })} />}
+          <div className="form" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(3, spec.inputs.length))}, minmax(0, 1fr))` }}>
             {spec.inputs.map((i) => (
               <div className="field" key={i.key}>
                 <label>{i.key}{i.role ? ` (${i.role})` : ""} · {i.kinds.map((k) => KIND_LABEL[k]).join(" / ")}{i.min === 0 ? " · optional" : ""}</label>
@@ -110,7 +111,7 @@ export function StagePage({ stage }: { stage: string }) {
         <JobsTable jobs={jobs} sel={sel} onPick={setSel} /></div>
       {sel && <div className="mt"><JobDetail key={sel} name={sel} /></div>}
       {stage === "prediction" && <PreannotationBrowser />}
-      {stage === "build_pipeline" && <RuleSetsCard />}
+      {stage === "rule_based" && <RuleSetsCard />}
     </div>
   );
 }
@@ -125,7 +126,7 @@ export function JobsPage({ name }: { name?: string }) {
       <div className="head"><h1>All jobs</h1><span className="sub">runs/ · {jobs?.length ?? "…"} jobs</span></div>
       <div className="card">
         <header><span className="t">Jobs</span><span className="spacer" /><div style={{ width: 180 }}>
-          <Select value={step} options={["all", "build_pipeline", "prediction", "audit", "train_bert", "flow_run"]} onChange={setStep} /></div></header>
+          <Select value={step} options={["all", "rule_based", "build_pipeline", "prediction", "code_filter", "audit", "train_bert", "flow_run", "fetch"]} onChange={setStep} /></div></header>
         <div style={{ maxHeight: name ? 300 : undefined, overflow: "auto" }}><JobsTable jobs={jobs ? shown : null} sel={name} onPick={(n) => go(`#/jobs/${n}`)} /></div>
       </div>
       {name && <div className="mt"><JobDetail key={name} name={name} /></div>}

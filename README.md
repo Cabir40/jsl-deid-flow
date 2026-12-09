@@ -37,21 +37,25 @@ rule sets' `rules.yaml` files are in git.
 | Screen / stage | What it does |
 |---|---|
 | **Flow** | The flow as a graph: data, models and stages as boxes. **Monitor** shows live status, progress and logs; **✎ Edit** adds (double-click or drag from the palette), connects, moves and deletes them. **▶ Run flow** runs every stage that isn't done, in order. |
-| **1 · Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus optional **rule stages**. Saved as a pipeline and tested on an example note. |
-| **2 · Prediction** | Runs a pipeline over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; N sample. Each dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels: found, recall, precision, F1, exact F1 and leaked chunks per label, with every miss and false positive shown in its text. A label map aligns the two label sets. |
-| **3 · Code filter** | Label clean-up: identifier-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to `O`; writes a cleaned CoNLL. |
-| **4 · PHI leak check** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
-| **5 · Train ModernBERT** | Fine-tunes a ModernBERT PHI NER model on CoNLL files, with a label map; loss and F1 charts. |
+| **1 · Rule-based model** | Builds a rule set (regex, contextual or phrases) into its Spark NLP annotator, saves it in `models/rule_based/<name>/` and tries it on an example note. In the Flow, connect its rule set box to Build Pipeline. |
+| **2 · Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus any number of **rule sets** as rule stages. Saved as a pipeline and tested on an example note. |
+| **3 · Prediction** | Runs a pipeline over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; N sample. Each dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels: found, recall, precision, F1, exact F1 and leaked chunks per label, with every miss and false positive shown in its text. A label map aligns the two label sets. |
+| **4 · Code filter** | Label clean-up: identifier-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to `O`; writes a cleaned CoNLL. |
+| **5 · PHI leak check** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
+| **6 · Train ModernBERT** | Fine-tunes a ModernBERT PHI NER model on CoNLL files, with a label map; loss and F1 charts. |
 | **View data** | Any notes file, CoNLL or pre-annotation, note by note, with its labels highlighted; search and label filter. |
 | **Data & models · All jobs · Config** | What is imported and made, every job with its log, the settings and credentials. |
 
-The round: **Build Pipeline → Prediction → Code filter → Train ModernBERT → a new model → the next Build Pipeline**;
+The round: **(Rule-based models →) Build Pipeline → Prediction → Code filter → Train ModernBERT → a new model → the next
+Build Pipeline**;
 the PHI leak check and Prediction's evaluation mode check any step.
 
 ### Rule stages
 
 Build Pipeline can add rule-based NER stages to a pipeline, placed before its rule merger like the JSL pipelines' own
-parsers. A rule set is a small YAML file of one of three types:
+parsers. In the Flow, add a **Rule-based model** stage (or a **rule set** input box) and connect its rule set box to
+Build Pipeline; on the Build Pipeline page, tick the rule sets instead. A rule set is a small YAML file of one of three
+types:
 
 - **regex**: `RegexMatcherInternal`, Java regexes over the note; context words go in a lookbehind / lookahead, so they
   are not part of the chunk. Named `parts` keep long patterns readable.
@@ -61,7 +65,8 @@ parsers. A rule set is a small YAML file of one of three types:
 Each rule set is a folder in [`models/rule_based/`](models/rule_based): built in are `name_cues` (NAME after "Dr",
 "Read by:", "Author:", "Patient:", "Owner:" … or before "RN", "MD", "APRN") and `hospital_names` (HOSPITAL: names
 ending in Hospital, Medical Center, Clinic, Labs …, or right before "Emergency Room"). Create, edit and test sets on
-the Build Pipeline page; each build also saves a set's rule file and fitted model in its folder, ready for
+the Rule-based models page; the Rule-based model stage (and each Build Pipeline) saves a set's rule file and fitted
+model in its folder, ready for
 `RegexMatcherInternalModel.load("models/rule_based/<name>/model")` in a notebook.
 
 ## Requirements

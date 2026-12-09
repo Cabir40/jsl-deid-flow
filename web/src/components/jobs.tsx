@@ -3,7 +3,7 @@ import { api, type Job } from "../api";
 import { fmtDur, fmtTime, usePoll } from "../util";
 import { Chart, Pill, ProgressBar, Select, Spark, useApp } from "./ui";
 
-const STEP_NAME: Record<string, string> = { build_pipeline: "pipeline", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import" };
+const STEP_NAME: Record<string, string> = { rule_based: "rule-based model", build_pipeline: "pipeline", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import" };
 
 /** masked text: <LABEL> placeholders in blue */
 export function Masked({ text }: { text: string }) {
@@ -100,7 +100,7 @@ export function JobDetail({ name, lines = 300, extra = true }: { name: string; l
         </pre>
       </div>
       {extra && job.step === "audit" && job.audit && job.audit.length > 0 && <AuditResults job={job} />}
-      {extra && job.step === "build_pipeline" && job.example && <TeacherExample ex={job.example} />}
+      {extra && (job.step === "build_pipeline" || job.step === "rule_based") && job.example && <TeacherExample ex={job.example} />}
       {extra && job.step === "code_filter" && job.status !== "running" && <CodeFilterResults job={job.name} />}
       {extra && job.step === "train_bert" && <TrainingResults job={job.name} running={job.status === "running"} />}
       {extra && job.step === "prediction" && job.params?.mode === "eval" && <EvalResults job={job.name} running={job.status === "running"} />}
@@ -340,7 +340,7 @@ export function TrainingResults({ job, running }: { job: string; running: boolea
             </div>
             {r.model.entities.length > 0 && <div className="mt"><div className="note">{r.model.entities.length} labels the model predicts:</div>
               <div className="row" style={{ gap: 4, marginTop: 4 }}>{r.model.entities.map((l) => <span key={l} className={`pill ${r.model.new_labels.includes(l) ? "new" : "done"}`}>{l}</span>)}</div></div>}
-            {r.model.new_labels.length > 0 && <div className="need mt">new labels: {r.model.new_labels.join(", ")}: the base model doesn't have them, so they got new output rows and were learned from this data alone. If they are other names for labels the base has (e.g. NAME = PATIENT / DOCTOR, OTHER_ID = IDNUM), map them before training (01.4.1 LABEL_MAP).</div>}
+            {r.model.new_labels.length > 0 && <div className="need mt">new labels: {r.model.new_labels.join(", ")}: the base model doesn't have them, so they got new output rows and were learned from this data alone. If they are other names for labels the base has (e.g. NAME = PATIENT / DOCTOR, OTHER_ID = IDNUM), map them before training (the training stage's label map).</div>}
             {r.label_map && <div className="mt"><div className="note">label map applied before training:</div>
               <div className="mono" style={{ fontSize: 12 }}>{Object.entries(r.label_map.map).map(([a, b]) => `${a} → ${b}`).join(" · ")}</div>
               <div className="note">{r.label_map.files.map((f: any) => `${f.role} ${f.file}: ${f.tags_changed} tags changed`).join(" · ")}</div>
@@ -406,7 +406,7 @@ export function EvalResults({ job, running }: { job: string; running: boolean })
                 <td className="mono">{f3(r.P)}</td><td className="mono">{f3(r.F1)}</td><td className="mono">{f3(r.F1_exact)}</td><td className="mono">{r.n_pred}</td>
                 <td className={`mono ${r.leaked_chunks ? "r" : "dim"}`}>{r.leaked_chunks}</td><td className="mono">{r.leaked_tokens}</td><td className="mono">{r.leaked_chars}</td></tr>))}</tbody></table>
         </div>
-        <div className="body note">labels after the map · recall / precision / F1: same label, any overlap · found and leaked: masked or not, whatever the label (04.5 B.6)
+        <div className="body note">labels after the map · recall / precision / F1: same label, any overlap · found and leaked: masked or not, whatever the label
           {ds.text_rebuilt && <> · CoNLL: the pipeline ran on the text rebuilt from its tokens (a space between tokens, a line break between sentences)</>}</div>
       </div>
       <div className="grid2e mt">
@@ -472,7 +472,7 @@ function EvalErrors({ job, ds }: { job: string; ds: { k: number; name: string; e
         {r && r.total > (page + 1) * 200 && <div className="body"><button className="btn small" onClick={() => setPage(page + 1)}>next 200 → ({r.total} in all)</button></div>}
         {page > 0 && <div className="body"><button className="btn small" onClick={() => setPage(page - 1)}>← previous</button></div>}
       </div>
-      <div className="body note">missed = a ground-truth chunk no prediction touches (stays unmasked) · false positive = a prediction with no ground truth under it · wrong label = it overlaps ground truth of other labels only (04.5 B.7)</div>
+      <div className="body note">missed = a ground-truth chunk no prediction touches (stays unmasked) · false positive = a prediction with no ground truth under it · wrong label = it overlaps ground truth of other labels only</div>
     </div>
   );
 }

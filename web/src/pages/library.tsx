@@ -121,7 +121,7 @@ function AddPanel({ settings, onDone }: { settings: Settings | null; onDone: () 
               <div className="field"><label>file or folder on this machine (in Docker: a mounted folder)</label><TextIn value={path} onChange={(v) => { setPath(v); suggest(v.replace(/\/$/, "").split("/").slice(-1)[0]); }} placeholder="/mnt/models/my_model" /></div>
               <div className="field"><label>how</label><Select value={mode} options={[{ value: "copy", label: "copy into the library" }, { value: "link", label: "use it where it is (link)" }]} onChange={setMode} /></div></div>)}
           </div>
-          {kind === "pipeline" && <div className="field mt" style={{ maxWidth: 520 }}><label>ModernBERT model for its ModernBERT stage (pipelines built in notebooks 02.3 / 04.3)</label>
+          {kind === "pipeline" && <div className="field mt" style={{ maxWidth: 520 }}><label>ModernBERT model for its ModernBERT stage (pipelines with a ModernBERT stage)</label>
             <Select value={relink} options={[{ value: "", label: "— none / keep as it is —" }, ...berts.map((b) => ({ value: b.ref, label: `${b.ref} (${b.origin})` }))]} onChange={setRelink} />
             <div className="help">the stage keeps the path of the machine it was built on; the app points it at this model (add the model first)</div></div>}
         </>)}
@@ -168,7 +168,7 @@ export function LibraryPage() {
   const [modal, setModal] = useState<any>(null);
   const reload = () => { reloadLib(); reloadCat(); };
   const libItem = (a: Artifact) => lib?.items.find((i) => i.kind === a.kind && i.name === a.ref);
-  const groups = useMemo(() => KIND_ORDER.map((k) => [k, (cat || []).filter((a) => a.kind === k)] as [string, Artifact[]]), [cat]);
+  const groups = useMemo(() => [...KIND_ORDER, "rule_based"].map((k) => [k, (cat || []).filter((a) => a.kind === k)] as [string, Artifact[]]), [cat]);   // rule sets: listed, not imported
 
   const remove = (a: Artifact) => {
     const it = libItem(a);

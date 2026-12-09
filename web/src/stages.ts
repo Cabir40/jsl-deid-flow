@@ -16,20 +16,24 @@ const D = (c: Config, sec: string) => (c.defaults && c.defaults[sec]) || {};
 
 // the parameters of each stage type (inputs come from the flow's connections, or the pickers on a stage page)
 export const FIELDS: Record<string, Field[]> = {
+  // the rule set is picked from a list (components/rules RuleSetSelect); its name is the stage's output
+  rule_based: [
+    { key: "output", label: "rule set", type: "text", show: () => false, def: () => "name_cues" },
+  ],
   build_pipeline: [
     { key: "mode", label: "with a ModernBERT model", type: "select", options: ["replace", "keep_zero_shot"],
-      help: "replace: the base's NER block → ModernBERT (04.3 / 04.5) · keep_zero_shot: ModernBERT + the base's zero-shot NER (02.3)", def: () => "replace" },
+      help: "replace: the base's NER block → ModernBERT · keep_zero_shot: ModernBERT + the base's zero-shot NER", def: () => "replace" },
     { key: "min_conf", label: "ModernBERT min confidence", type: "float", help: "drop ModernBERT spans below it; 0 = keep all", def: () => 0 },
     { key: "output", label: "save as (models/pipelines/…)", type: "text", def: () => "pipeline_new" },
   ],
   code_filter: [
-    { key: "dedupe", label: "drop repeated note texts", type: "select", options: ["yes", "no"], help: "pre-annotations: as 03.3.1", def: () => "yes" },
+    { key: "dedupe", label: "drop repeated note texts", type: "select", options: ["yes", "no"], help: "pre-annotations: each text once", def: () => "yes" },
     { key: "sample_n", label: "notes (0 = all)", type: "int", help: "a random sample: a quick look", def: () => 0 },
     { key: "output", label: "save as (data/conll/….conll)", type: "text", def: () => "silver_nocodes" },
   ],
   prediction: [
     { key: "mode", label: "mode", type: "select", options: ["predict", "eval"], optionLabels: { predict: "prediction only", eval: "prediction + evaluation" },
-      helpFn: (p) => p.mode === "eval" ? "predictions, then scores against the input's labels (as 04.5): the input needs ground truth, so a CoNLL or a pre-annotation, not notes" : "the pipeline's predictions only; any input: notes, a CoNLL or a pre-annotation",
+      helpFn: (p) => p.mode === "eval" ? "predictions, then scores against the input's labels: the input needs ground truth, so a CoNLL or a pre-annotation, not notes" : "the pipeline's predictions only; any input: notes, a CoNLL or a pre-annotation",
       def: () => "predict" },
     { key: "n_sample", label: "N sample (0 = all notes)", type: "int", def: () => 0,
       helpFn: (p) => Number(p.n_sample) > 0 ? `a random sample of ${p.n_sample} notes from the input, taken before the split; the same N gives the same notes` : "every note of the input" },
@@ -41,7 +45,7 @@ export const FIELDS: Record<string, Field[]> = {
     { key: "repartition", label: "partitions (0 = auto)", type: "int", def: () => 0,
       helpFn: (p) => Number(p.repartition) > 0 ? `${p.repartition} Spark partitions per batch` : "auto: config.yaml spark.repartition (2 × CPUs)" },
     { key: "ignore", label: "ignored labels (both sides)", type: "text", show: (p) => p.mode === "eval", def: () => "ICD10_CODE, CPT_CODE, PROBLEM, TEST, TREATMENT, PROFESSION, ORGANIZATION",
-      help: "dropped from the ground truth and the predictions before scoring (04.5 NON_PHI); comma separated, empty = score every label" },
+      help: "dropped from the ground truth and the predictions before scoring (non-PHI labels); comma separated, empty = score every label" },
     { key: "output", label: "save as (data/preannotation/…)", type: "text", def: () => "pred_new",
       helpFn: (p) => (p.split === "test_train" ? `→ ${p.output || "…"}_test and ${p.output || "…"}_train` : `→ ${p.output || "…"}`)
         + ` · several datasets: one output each, ${p.output || "…"}_<dataset>${p.split === "test_train" ? "_test / _train" : ""}` },
@@ -73,13 +77,14 @@ export function predictionOutputs(out: string, refs: string[], split?: string): 
 }
 export const PREDICTION_INPUTS = ["notes", "conll", "preannotation"];
 
-export const STAGE_ORDER = ["build_pipeline", "prediction", "code_filter", "audit", "train_bert"];
+export const STAGE_ORDER = ["rule_based", "build_pipeline", "prediction", "code_filter", "audit", "train_bert"];
 export const STAGE_PAGE: Record<string, { title: string; n: string; blurb: string }> = {
-  build_pipeline: { title: "Build Pipeline", n: "1", blurb: "A JSL de-id pipeline (or a saved one) as the base, + optionally a trained ModernBERT model as its NER stage (02.3 / 04.3); saved as a pipeline and tested on an example note." },
-  prediction: { title: "Prediction", n: "2", blurb: "A pipeline labels notes, a CoNLL (its text rebuilt from the tokens) or a pre-annotation, batch by batch. Every finished batch is saved at once; the same output name continues at the first missing batch. Mode prediction + evaluation also scores the predictions against a CoNLL's or pre-annotation's labels (as 04.5): found, recall, precision, F1 and leaked chunks per label, with every miss and false positive in its text. The label map is in the flow." },
-  code_filter: { title: "Code filter", n: "3", blurb: "Label audit (03.3.1 + code_filter.py): ID-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to O. Writes a cleaned CoNLL (gold format) for training, and codes_removed.csv." },
-  audit: { title: "PHI leak check", n: "4", blurb: "Windowed PHI leak check with the guard (DM) model: masked text is cut into overlapping windows, each one is scored, and a note is flagged when any window has P(leak) ≥ the threshold." },
-  train_bert: { title: "Training", n: "5", blurb: "Fine-tune a ModernBERT PHI NER model with vendor/finetune_phi.py on CoNLL files (config, library, or cleaned by the app)." },
+  rule_based: { title: "Rule-based models", n: "1", blurb: "A rule set (regex, contextual or phrases; models/rule_based/<name>/rules.yaml) built into its Spark NLP annotator: RegexMatcherInternal, ContextualParser or TextMatcherInternal. The fitted model is saved next to its rules and tried on an example note; in the Flow, connect its box to Build Pipeline to add it to a pipeline." },
+  build_pipeline: { title: "Build Pipeline", n: "2", blurb: "A JSL de-id pipeline (or a saved one) as the base, + optionally a trained ModernBERT model as its NER stage, + rule sets as rule stages; saved as a pipeline and tested on an example note." },
+  prediction: { title: "Prediction", n: "3", blurb: "A pipeline labels notes, a CoNLL (its text rebuilt from the tokens) or a pre-annotation, batch by batch. Every finished batch is saved at once; the same output name continues at the first missing batch. Mode prediction + evaluation also scores the predictions against a CoNLL's or pre-annotation's labels: found, recall, precision, F1 and leaked chunks per label, with every miss and false positive in its text. The label map is in the flow." },
+  code_filter: { title: "Code filter", n: "4", blurb: "Label audit (vendor/code_filter.py): ID-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to O. Writes a cleaned CoNLL (gold format) for training, and codes_removed.csv." },
+  audit: { title: "PHI leak check", n: "5", blurb: "Windowed PHI leak check with the guard (DM) model: masked text is cut into overlapping windows, each one is scored, and a note is flagged when any window has P(leak) ≥ the threshold." },
+  train_bert: { title: "Training", n: "6", blurb: "Fine-tune a ModernBERT PHI NER model with vendor/finetune_phi.py on CoNLL files (config, library, or cleaned by the app)." },
 };
 
 export function defaults(stage: string, c: Config | null): Record<string, any> {
@@ -90,17 +95,17 @@ export function defaults(stage: string, c: Config | null): Record<string, any> {
 }
 
 export const KIND_LABEL: Record<string, string> = {
-  notes: "notes", conll: "CoNLL", preannotation: "pre-annotation", pipeline: "pipeline", base_pipeline: "JSL pipeline", bert: "ModernBERT", guard: "guard model",
+  notes: "notes", conll: "CoNLL", preannotation: "pre-annotation", pipeline: "pipeline", base_pipeline: "JSL pipeline", bert: "ModernBERT", guard: "guard model", rule_based: "rule set",
 };
 export const KIND_COLOR: Record<string, string> = {
-  notes: "var(--blue)", preannotation: "var(--blue)", conll: "var(--orange)", pipeline: "var(--teal)", base_pipeline: "var(--teal)", bert: "var(--teal)", guard: "var(--violet)",
+  notes: "var(--blue)", preannotation: "var(--blue)", conll: "var(--orange)", pipeline: "var(--teal)", base_pipeline: "var(--teal)", bert: "var(--teal)", guard: "var(--violet)", rule_based: "var(--amber)",
 };
 export const KIND_BG: Record<string, string> = {
-  notes: "#14283d", preannotation: "#14283d", conll: "#36210f", pipeline: "#0f2f2b", base_pipeline: "#0f2f2b", bert: "#0f2f2b", guard: "#251d3d",
+  notes: "#14283d", preannotation: "#14283d", conll: "#36210f", pipeline: "#0f2f2b", base_pipeline: "#0f2f2b", bert: "#0f2f2b", guard: "#251d3d", rule_based: "#33290f",
 };
-export const KIND_IC: Record<string, string> = { notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", bert: "BRT", guard: "GRD" };
+export const KIND_IC: Record<string, string> = { notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", bert: "BRT", guard: "GRD", rule_based: "RUL" };
 /** kinds a stage can make (data nodes of these kinds get an input handle) */
-export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll"]);
+export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll", "rule_based"]);
 
 /** what a stage still needs, from the flow's edges (same rule as server/stages.py `missing`) */
 export function missingInputs(c: Config | null, stage: string, nodeId: string, nodes: Record<string, FlowNode>, edges: FlowEdge[]): string[] {

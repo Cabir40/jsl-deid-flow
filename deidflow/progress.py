@@ -18,7 +18,7 @@ AUDIT_DATASET = re.compile(r"^={5,} (\S+) \((\w+):")
 TEACHER_LOADED = re.compile(r"^loaded (\S+): (\d+) stages")
 TEACHER_EXAMPLE = re.compile(r"^example note: (\d+) chunks")
 FLOW_STAGE = re.compile(r"^\[flow\] (.*)$")
-STEP_RESULT = re.compile(r"^\[(build_pipeline|code_filter)\] (.*)$")
+STEP_RESULT = re.compile(r"^\[(build_pipeline|code_filter|rule_based)\] (.*)$")
 EVAL_RESULT = re.compile(r"^\[evaluate\] (.+?): (F1 .*)$")
 FETCH = re.compile(r"^\[fetch\] ([\d.]+) (GB|MB)(?: / ([\d.]+) (GB|MB))? \| file (\d+)/(\d+)")
 FETCH_DONE = re.compile(r"^\[fetch\] (\S+ '[^']+' -> .*|linked .*)$")
@@ -135,6 +135,11 @@ def parse(step: str, text: str, params: dict | None = None) -> dict:
             out["result"] = r.group(2)
         elif lo:
             out["result"] = f"{lo.group(2)} stages" + (f" · example {ex.group(1)} chunks" if ex else "")
+
+    elif step == "rule_based":
+        r = _last(STEP_RESULT, L)
+        if r:
+            out["result"] = r.group(2)
 
     elif step == "code_filter":
         r = _last(STEP_RESULT, L)

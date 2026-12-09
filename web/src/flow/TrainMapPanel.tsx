@@ -147,7 +147,7 @@ export function TrainMapPanel({ inputs, base, map, edit, onMap, mode = "train", 
       </div>}
       {edit && <div className="acts mt">
         {ml && <button className="btn small" onClick={suggest} title={`obvious renames of data labels to labels the ${other} has (OTHER_ID → IDNUM, ...)`}>Suggest</button>}
-        {ev && <button className="btn small" onClick={coarse} title="04.5 B.5 LABEL_MAP (+ OTHER_ID → ID): PATIENT/DOCTOR → NAME, HOSPITAL/CITY/... → LOCATION, IDNUM/MEDICALRECORD/... → ID, PHONE/EMAIL/... → CONTACT; AGE, DATE kept">Coarse labels (04.5)</button>}
+        {ev && <button className="btn small" onClick={coarse} title="a coarse label scheme (+ OTHER_ID → ID): PATIENT/DOCTOR → NAME, HOSPITAL/CITY/... → LOCATION, IDNUM/MEDICALRECORD/... → ID, PHONE/EMAIL/... → CONTACT; AGE, DATE kept">Coarse labels</button>}
         {Object.keys(map).length > 0 && <button className="btn small" onClick={() => onMap({})}>Reset map</button>}
       </div>}
       {edit && <div className="note mt">{ev

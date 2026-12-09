@@ -24,7 +24,7 @@ import json
 import re
 import time
 
-from steps.common import VENDOR, C, load_job, save_json, start_spark
+from steps.common import EXAMPLE_NOTE, VENDOR, C, load_job, rule_approach, save_json, start_spark
 
 job, P, cfg = load_job()
 out = C.place(cfg, "pipeline", P["output"])                  # models/pipelines/<name>
@@ -116,7 +116,6 @@ else:
 def add_rule_stages(pm, rule_sets):
     """each rule set -> a fitted rule stage before the rule merger; the merger also reads its column"""
     from pyspark.ml import Pipeline
-    from sparknlp_jsl.annotator import ContextualParserApproach, RegexMatcherInternal, TextMatcherInternal
     stages = list(pm.stages)
     cols = [out_col(st) for st in stages]
     mi = next((i for i, c in enumerate(cols) if c in ("deid_merged_ner_rulebased", "deid_merged_parse1")), None)
@@ -129,30 +128,12 @@ def add_rule_stages(pm, rule_sets):
     approaches, new, dirs = [], [], []
     for rs in rule_sets:
         col = "entity_rules_" + re.sub(r"[^A-Za-z0-9_]", "_", rs["name"])
-        rdir = C.place(cfg, "rule_based", rs["name"])               # models/rule_based/<name>: rule file + fitted model
-        rdir.mkdir(parents=True, exist_ok=True)
-        dirs.append(rdir)
         if col in cols or col in new:
             raise SystemExit(f"rule set {rs['name']}: the pipeline already has a column {col} (built with it before?)")
-        if rs["type"] == "regex":
-            f = rdir / "rules.txt"
-            f.write_text("".join(f"{rx}~{rs['label']}\n" for rx in rs["rules"].values()))
-            a = RegexMatcherInternal().setInputCols(["document"]).setOutputCol(col).setExternalRules(str(f), "~").setStrategy("MATCH_ALL")
-        elif rs["type"] == "contextual":
-            f = rdir / "config.json"
-            f.write_text(json.dumps({"entity": rs["label"], **rs["config"]}))
-            a = ContextualParserApproach().setInputCols([tok_in, tok]).setOutputCol(col).setJsonPath(str(f))
-            for k, v in (rs.get("options") or {}).items():
-                getattr(a, "set" + k[0].upper() + k[1:])(bool(v))
-        else:
-            f = rdir / "phrases.csv"
-            f.write_text("".join(f"{ph}#{rs['label']}\n" for ph in rs["phrases"]))
-            a = (TextMatcherInternal().setInputCols([tok_in, tok]).setOutputCol(col).setEntities(str(f)).setDelimiter("#")
-                 .setCaseSensitive(bool(rs.get("case_sensitive"))).setMergeOverlapping(True))
+        a, rdir = rule_approach(cfg, rs, col, "document", tok_in, tok)
         approaches.append(a)
         new.append(col)
-        size = len(rs.get("rules") or rs.get("phrases") or [1])
-        print(f"rule stage {rs['name']}: {type(a).__name__} · label {rs['label']} · {size} {rs['type']} rule(s) -> {col}", flush=True)
+        dirs.append(rdir)
     k = max(cols.index(c) for c in {"document", tok_in, tok}) + 1    # fit behind the base's own document / token stages
     fitted = Pipeline(stages=stages[:k] + approaches).fit(spark.createDataFrame([[""]]).toDF("text")).stages[k:]
     for st, rdir in zip(fitted, dirs):                               # to load it in a notebook: <Class>Model.load(path)
@@ -169,9 +150,7 @@ if P.get("rules"):
 pm.write().overwrite().save(str(out))
 print(f"saved -> {out}", flush=True)
 
-EXAMPLE = ("Record date: 2093-01-13. David Hale, M.D. IP: 203.120.223.13. ID: 1231511863. Name: Hendrickson, Ora "
-           "MR. # 719435 Date: 01/13/93. PCP: Oliveira, 25 years-old. Cocke County Baptist Hospital, 0295 Keats Street. "
-           "Phone (302) 786-5227. Created By: Miller, Tom R RN; Recorder: Novak, Peter W APRN. Witnessed by Anna Lopez.")
+EXAMPLE = EXAMPLE_NOTE
 t0 = time.time()
 cols = ["ner_chunk", "masked"] + (["ner_deid_modernbert"] if model else []) + rule_cols
 res = pm.transform(spark.createDataFrame([[EXAMPLE]]).toDF("text")).select(*cols).collect()[0]

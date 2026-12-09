@@ -42,7 +42,7 @@ def info(cfg: dict, kind: str, path: str | Path | None, ref: str = "") -> dict:
         if c.get("v") == VERSION and c.get("sig") == sig:
             return c
     fn = {"notes": _notes, "conll": _conll, "preannotation": _preannotation, "bert": _bert, "pipeline": _pipeline,
-          "guard": _guard}.get(kind)
+          "guard": _guard, "rule_based": _rule_based}.get(kind)
     out = fn(p) if fn else {"facts": [], "table": None}
     out = {"v": VERSION, "sig": sig, "kind": kind, "path": str(p), "size": sig[0], "computed": time.time(), **out}
     out["facts"] = [["size", _human(sig[0])]] + out["facts"]
@@ -175,3 +175,23 @@ def _base_pipeline(cfg: dict, ref: str, name: str) -> dict:
              ["downloaded", f"yes · {_human(sum(f.stat().st_size for f in hits[-1].rglob('*') if f.is_file()))} in {cache}" if hits
               else "not yet: it downloads with the licence on first use"]]
     return {"kind": "base_pipeline", "path": None, "facts": facts, "table": None}
+
+
+def _rule_based(p: Path) -> dict:
+    """a rule set's folder: its rules.yaml, and what Rule-based model / Build Pipeline built from it"""
+    from . import rules as RU
+    try:
+        rs = RU.parse((p / "rules.yaml").read_text(), p.name)
+    except (ValueError, OSError) as e:
+        return {"facts": [["rules.yaml", f"⚠ {e}"]], "table": None}
+    built = (p / "model").exists()
+    facts = [["label", rs["label"]], ["type", {"regex": "RegexMatcherInternal", "contextual": "ContextualParser",
+                                                "phrases": "TextMatcherInternal"}[rs["type"]]],
+             ["description", str(rs.get("description") or "—")],
+             ["fitted model", f"{p / 'model'} (load it with <Class>Model.load)" if built else "not built yet (run a Rule-based model stage)"]]
+    table = None
+    if rs["type"] == "regex":
+        table = {"title": "rules", "columns": ["rule", "regex (parts expanded)"], "rows": [[k, v[:160] + ("…" if len(v) > 160 else "")] for k, v in rs["expanded"].items()]}
+    elif rs["type"] == "phrases":
+        table = {"title": "phrases", "columns": ["phrase"], "rows": [[x] for x in rs["phrases"][:200]]}
+    return {"facts": facts, "table": table}

@@ -115,3 +115,38 @@ def run(cmd: list) -> None:
 
 def save_json(path: Path, obj) -> None:
     path.write_text(json.dumps(obj, indent=1, default=str))
+
+
+# ---------------------------------------------------------------- rule-based stages (Rule-based model, Build Pipeline)
+
+# a made-up note every pipeline / rule set is tried on
+EXAMPLE_NOTE = ("Record date: 2093-01-13. David Hale, M.D. IP: 203.120.223.13. ID: 1231511863. Name: Hendrickson, Ora "
+                "MR. # 719435 Date: 01/13/93. PCP: Oliveira, 25 years-old. Cocke County Baptist Hospital, 0295 Keats Street. "
+                "Phone (302) 786-5227. Created By: Miller, Tom R RN; Recorder: Novak, Peter W APRN. Witnessed by Anna Lopez. "
+                "Slides were read at ACME MOLECULAR LABS; seen at Lakeside General Emergency Room.")
+
+
+def rule_approach(cfg: dict, rs: dict, col: str, doc_col: str, tok_in: str, tok: str):
+    """a rule set (server/rules.py for_job) -> (its unfitted annotator, its folder models/rule_based/<name>/); the
+    annotator's rule file is written there: rules.txt (regex), config.json (contextual) or phrases.csv (phrases)"""
+    from sparknlp_jsl.annotator import ContextualParserApproach, RegexMatcherInternal, TextMatcherInternal
+    rdir = C.place(cfg, "rule_based", rs["name"])
+    rdir.mkdir(parents=True, exist_ok=True)
+    if rs["type"] == "regex":
+        f = rdir / "rules.txt"
+        f.write_text("".join(f"{rx}~{rs['label']}\n" for rx in rs["rules"].values()))
+        a = RegexMatcherInternal().setInputCols([doc_col]).setOutputCol(col).setExternalRules(str(f), "~").setStrategy("MATCH_ALL")
+    elif rs["type"] == "contextual":
+        f = rdir / "config.json"
+        f.write_text(json.dumps({"entity": rs["label"], **rs["config"]}))
+        a = ContextualParserApproach().setInputCols([tok_in, tok]).setOutputCol(col).setJsonPath(str(f))
+        for k, v in (rs.get("options") or {}).items():
+            getattr(a, "set" + k[0].upper() + k[1:])(bool(v))
+    else:
+        f = rdir / "phrases.csv"
+        f.write_text("".join(f"{ph}#{rs['label']}\n" for ph in rs["phrases"]))
+        a = (TextMatcherInternal().setInputCols([tok_in, tok]).setOutputCol(col).setEntities(str(f)).setDelimiter("#")
+             .setCaseSensitive(bool(rs.get("case_sensitive"))).setMergeOverlapping(True))
+    size = len(rs.get("rules") or rs.get("phrases") or [1])
+    print(f"rule set {rs['name']}: {type(a).__name__} · label {rs['label']} · {size} {rs['type']} rule(s) -> {col}", flush=True)
+    return a, rdir

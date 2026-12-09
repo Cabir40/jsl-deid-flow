@@ -8,7 +8,7 @@ import { api, type Config, type Derived, type FlowEdge, type FlowNode, type Flow
 import { Params } from "../components/jobs";
 import { InfoPanel } from "../components/info";
 import { DataViewer, VIEWABLE } from "../components/dataview";
-import { RulePicker } from "../components/rules";
+import { RulePicker, RuleSetSelect } from "../components/rules";
 import { TrainMapPanel } from "./TrainMapPanel";
 import { Modal, NumIn, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
 import { connectionProblem, defaults, FIELDS, fieldHelp, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown } from "../stages";
@@ -569,7 +569,7 @@ function Palette({ cfg, addStage, addData }: { cfg: Config; addStage: (s: string
       {Object.entries(cfg.stages).map(([k, s]) => <div key={k} className="pi" draggable onDragStart={drag("stage", k)}
         onClick={hint} onDoubleClick={() => addStage(k)} title="double-click to add · or drag onto the canvas"><i>{s.icon}</i>{s.label}</div>)}
       <h6 style={{ marginTop: 12 }}>Add an input</h6>
-      {["notes", "conll", "preannotation", "base_pipeline", "pipeline", "bert"].map((k) => (
+      {["notes", "conll", "preannotation", "base_pipeline", "pipeline", "bert", "rule_based"].map((k) => (
         <div key={k} className="pi d" draggable onDragStart={drag("data", k)} onClick={hint} onDoubleClick={() => addData(k)} title="double-click to add · or drag onto the canvas">
           <i style={{ color: KIND_COLOR[k], background: KIND_BG[k] }}>{KIND_IC[k][0]}</i>{KIND_LABEL[k]}</div>))}
       <div className="note" style={{ marginTop: 10 }}>next: {Object.values(cfg.coming).join(" · ")}</div>
@@ -611,7 +611,7 @@ function StageReport({ stage, job, status }: { stage: string; job: string; statu
   const [tr] = usePoll(() => (stage === "train_bert" && status === "done" ? api.training(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
   const [ev] = usePoll(() => (stage === "prediction" && status !== "run" ? api.evalReport(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
   const label = ev?.datasets?.length ? "Open evaluation report →" : { audit: "Open audit report →", code_filter: "Open code filter report →", train_bert: "Open training report →",
-    build_pipeline: "Open pipeline report →", prediction: "Open prediction job →" }[stage] || "Open job →";
+    build_pipeline: "Open pipeline report →", prediction: "Open prediction job →", rule_based: "Open rule-based model job →" }[stage] || "Open job →";
   const f3 = (x: number | null | undefined) => (x == null ? "—" : x.toFixed(3));
   const S = cf?.summary;
   const best = tr?.evals?.length ? tr.evals.reduce((a: any, b: any) => ((b.f1 ?? 0) > (a.f1 ?? 0) ? b : a)) : null;
@@ -752,7 +752,8 @@ function Inspector(p: InspProps) {
         base={ins.map((e) => defs[e.source]).find((x) => x?.kind === "bert" && x.ref) || null}
         map={params.label_map || {}} edit={true}
         onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
-      {n.stage === "build_pipeline" && <RulePicker value={params.rules} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, rules: v } }, `${sel}:rules`)} />}
+      {n.stage === "rule_based" && <RuleSetSelect value={String(params.output || "")} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, output: v } }, `${sel}:output`)} />}
+      {n.stage === "build_pipeline" && (params.rules || []).length > 0 && <RulePicker value={params.rules} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, rules: v } }, `${sel}:rules`)} />}
       {n.stage === "prediction" && params.mode === "eval" && <TrainMapPanel mode="eval"
         inputs={ins.map((e) => ({ node: defs[e.source], role: "data" })).filter((x) => (x.node?.kind === "conll" || x.node?.kind === "preannotation") && x.node.ref)}
         base={ins.map((e) => defs[e.source]).find((x) => (x?.kind === "pipeline" || x?.kind === "base_pipeline") && x.ref) || null}

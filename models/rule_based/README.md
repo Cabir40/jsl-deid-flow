@@ -8,8 +8,9 @@ Rule-based NER models, one folder per rule set:
 <name>/model/       the fitted RegexMatcherInternal / ContextualParser / TextMatcherInternal model        } Build Pipeline
 ```
 
-Create, edit and test rule sets on the **Build Pipeline** page; pick them as rule stages of a pipeline there or in the
-Flow inspector. A fitted model also loads in a notebook, e.g.
+Create, edit and test rule sets on the **Rule-based models** page. In the Flow, a **Rule-based model** stage builds a
+set (its rule file and fitted model) and its rule set box connects to **Build Pipeline**, which adds the set as a rule
+stage of the pipeline. A fitted model also loads in a notebook, e.g.
 `RegexMatcherInternalModel.load("models/rule_based/name_cues/model")`.
 
 Built in: `name_cues` (NAME after "Dr", "Read by:", "Author:", "Patient:", "Owner:" … or before RN / MD / APRN) and

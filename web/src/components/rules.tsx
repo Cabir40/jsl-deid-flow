@@ -12,7 +12,30 @@ const SAMPLE = "DR GARCIA WILL BE IN MEDICAL ARTS BUILDING.\nConsent obtained, w
 
 const asList = (v: any): string[] => (Array.isArray(v) ? v : String(v || "").split(",")).map((x) => String(x).trim()).filter(Boolean);
 
-/** Build Pipeline's rule stages: which rule sets become stages of the pipeline (params.rules) */
+/** the Rule-based model stage: which rule set it builds (its name is the stage's output, the rule set box) */
+export function RuleSetSelect({ value, onChange, edit }: { value: string; onChange: (v: string) => void; edit: boolean }) {
+  const { go } = useApp();
+  const [r] = usePoll(api.rules, 0, []);
+  const sets = r?.rules || [];
+  const cur = sets.find((s) => s.name === value);
+  return (
+    <div className="sec"><h4>rule set</h4>
+      {!r ? <div className="note">loading…</div> : !edit
+        ? <div className="inrow"><span className="nm">{value || "—"}</span><span className="m" style={{ marginLeft: "auto" }}>{cur ? `${TYPE_NAME[cur.type] || cur.type} · ${cur.label} · ${cur.size} ${cur.unit}` : "not found"}</span></div>
+        : sets.map((s) => (
+          <label key={s.name} className="cb" style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "5px 0", cursor: s.error ? "not-allowed" : "pointer" }}>
+            <input type="radio" name="rule_set" checked={s.name === value} disabled={!!s.error} onChange={() => onChange(s.name)} />
+            <span><b className="mono">{s.name}</b> <span className="mono" style={{ color: labelColor(s.label || "?") }}>{s.label}</span>
+              <span className="m"> · {TYPE_NAME[s.type] || s.type} · {s.size} {s.unit}{s.source === "yours" ? " · yours" : ""}</span>
+              {s.error ? <div className="r" style={{ fontSize: 11.5 }}>{s.error}</div> : s.description && <div className="note" style={{ margin: 0 }}>{s.description}</div>}</span>
+          </label>))}
+      {edit && value && !cur && <div className="need">rule set {value} not found</div>}
+      <div className="note">builds models/rule_based/{value || "<name>"}/model and tries it on an example note · connect its box to Build Pipeline · <span className="link" onClick={() => go("#/stage/rule_based")}>edit rule sets →</span></div>
+    </div>
+  );
+}
+
+/** Build Pipeline's rule stages on its page (in the Flow: connect rule set boxes instead): params.rules */
 export function RulePicker({ value, onChange, edit }: { value: any; onChange: (v: string[]) => void; edit: boolean }) {
   const { go } = useApp();
   const [r] = usePoll(api.rules, 0, []);
@@ -34,7 +57,7 @@ export function RulePicker({ value, onChange, edit }: { value: any; onChange: (v
               {s.error ? <div className="r" style={{ fontSize: 11.5 }}>{s.error}</div> : s.description && <div className="note" style={{ margin: 0 }}>{s.description}</div>}</span>
           </label>))}
       {edit && chosen.some((n) => !sets.some((s) => s.name === n)) && <div className="need">not found: {chosen.filter((n) => !sets.some((s) => s.name === n)).join(", ")}</div>}
-      <div className="note">each rule set becomes a stage before the pipeline's rule merger; its chunks are merged with the base's rule chunks · <span className="link" onClick={() => go("#/stage/build_pipeline")}>edit rule sets →</span></div>
+      <div className="note">each rule set becomes a stage before the pipeline's rule merger; its chunks are merged with the base's rule chunks · <span className="link" onClick={() => go("#/stage/rule_based")}>edit rule sets →</span></div>
     </div>
   );
 }

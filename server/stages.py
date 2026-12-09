@@ -9,8 +9,11 @@ from deidflow import config as C
 
 # stage type -> the step it runs, its inputs (key, data kinds, min, max, edge role) and the kind of data it makes
 SPECS = {
+    # a rule set (models/rule_based/<name>/rules.yaml) built into its fitted annotator; its box feeds Build Pipeline
+    "rule_based": {"label": "Rule-based model", "step": "rule_based", "icon": "R", "out": "rule_based", "inputs": []},
     "build_pipeline": {"label": "Build Pipeline", "step": "build_pipeline", "icon": "T", "out": "pipeline",
-                "inputs": [("base", ["base_pipeline", "pipeline"], 1, 1, None), ("model", ["bert"], 0, 1, None)]},
+                "inputs": [("base", ["base_pipeline", "pipeline"], 1, 1, None), ("model", ["bert"], 0, 1, None),
+                           ("rules", ["rule_based"], 0, 99, None)]},
     # Prediction: a pipeline's chunks for notes, a CoNLL or a pre-annotation; mode eval also scores them against the
     # CoNLL's / pre-annotation's labels (it replaced the Evaluate stage)
     "prediction": {"label": "Prediction", "step": "prediction", "icon": "▶", "out": "preannotation",
@@ -25,7 +28,7 @@ SPECS = {
 }
 # shown in the palette, not runnable yet
 COMING = {"label_checker": "Label checker → CoNLL", "merge_conll": "Merge CoNLLs", "train_spark_ner": "Train Spark NER"}
-KINDS = ["notes", "conll", "preannotation", "pipeline", "base_pipeline", "bert", "guard"]
+KINDS = ["notes", "conll", "preannotation", "pipeline", "base_pipeline", "bert", "guard", "rule_based"]
 
 
 def public_specs() -> dict:
@@ -50,10 +53,13 @@ def app_path(cfg: dict, kind: str, ref: str) -> Path:
     if ref in found:
         return found[ref]
     return {"pipeline": C.place(cfg, "pipeline", ref), "preannotation": C.place(cfg, "preannotation", f"{ref}.parquet"),
-            "bert": C.place(cfg, "bert", ref, "model"), "conll": C.place(cfg, "conll", f"{ref}.conll")}[kind]
+            "bert": C.place(cfg, "bert", ref, "model"), "conll": C.place(cfg, "conll", f"{ref}.conll"),
+            "rule_based": C.place(cfg, "rule_based", ref)}[kind]
 
 
 def _app_exists(kind: str, p: Path) -> bool:
+    if kind == "rule_based":
+        return (p / "rules.yaml").exists()
     if kind == "preannotation":
         return (p.is_dir() and any(p.glob("*.parquet"))) or (p.is_file() and p.suffix == ".parquet")
     if kind == "bert":
@@ -114,6 +120,11 @@ def catalog(cfg: dict) -> list[dict]:
     for k, v in guards.items():
         p = C.resolve(cfg, v)
         add("guard", k, "config", p, "PHI leak decision model" + (" · in use" if g and p == C.resolve(cfg, g) else ""))
+    from . import rules as RU
+    for r in RU.listing():                                # rule sets: models/rule_based/<name>/rules.yaml
+        p = C.place(cfg, "rule_based", r["name"], make=False)
+        add("rule_based", r["name"], "app", p, (f"⚠ {r['error']}" if r.get("error") else
+            f"{r['type']} · {r['label']} · {r['size']} {r.get('unit') or ''}" + (" · model built" if (p / "model").exists() else "")))
     known = {str(C.resolve(cfg, v)) for v in guards.values()}
     for k, p in own("guard", C.app_outputs(cfg, "guard")).items():
         if str(p) not in known:
@@ -126,7 +137,7 @@ def artifact(cfg: dict, kind: str, ref: str, source: str, cat: list[dict] | None
     for e in cat if cat is not None else catalog(cfg):
         if (e["kind"], e["ref"], e["source"]) == (kind, ref, source):
             return e
-    if source == "app" and kind in ("pipeline", "preannotation", "bert", "conll") and OUT_NAME_RE.match(str(ref or "")):
+    if source == "app" and kind in ("pipeline", "preannotation", "bert", "conll", "rule_based") and OUT_NAME_RE.match(str(ref or "")):
         p = app_path(cfg, kind, ref)
         return {"id": f"app:{kind}:{ref}", "kind": kind, "ref": ref, "source": source, "path": str(p),
                 "exists": _app_exists(kind, p), "detail": "not made yet"}
@@ -195,13 +206,23 @@ def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple
         sp = {"base": base, "base_ref": b["ref"], "output": out,
               "model": {"name": model[0]["ref"], "path": model[0]["path"]} if model else None,
               "mode": P.get("mode") or "replace", "min_conf": float(P.get("min_conf") or 0.0)}
-        names = P.get("rules") or []
+        names = P.get("rules") or []                     # rule sets ticked on the stage page, + rule set boxes connected
         names = [x.strip() for x in (names.split(",") if isinstance(names, str) else names) if x and str(x).strip()]
+        names = list(dict.fromkeys(names + [a["ref"] for a in inputs.get("rules") or []]))
         if names:                                        # rule stages: the expanded rule sets go into the job
             from . import rules as RU
             sp["rules"] = RU.for_job(names)
         return "build_pipeline", sp, f"pipeline {out}" + (f" ({b['ref']} + {model[0]['ref']})" if model else f" ({b['ref']})") \
             + (f" + rules {', '.join(names)}" if names else "")
+    if stage == "rule_based":
+        from . import rules as RU
+        if not out:
+            raise ValueError("rule set: pick one (models/rule_based/<name>/rules.yaml)")
+        rs = RU.for_job([out])[0]
+        sp = {"rule_set": rs}
+        if str(P.get("text") or "").strip():
+            sp["text"] = str(P["text"])[:20000]          # a note to try it on (default: the example note)
+        return "rule_based", sp, f"rule-based model {out} ({rs['type']} · {rs['label']})"
     if stage == "code_filter":
         if not out:
             raise ValueError("save as: a name is needed")
