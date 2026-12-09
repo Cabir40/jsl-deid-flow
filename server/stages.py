@@ -287,15 +287,24 @@ def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple
             if not a.get("path"):
                 raise ValueError(f"{a['ref']}: no file for this CoNLL")
         b = inputs["base"][0]
-        sp = {"base": b["ref"], "base_path": b["path"], "train": [{"name": a["ref"], "path": a["path"]} for a in inputs["train"]],
-              "eval": [{"name": a["ref"], "path": a["path"]} for a in inputs.get("eval", [])], "epochs": float(P.get("epochs") or 3),
+        from . import labels as LB
+        use = P.get("use") or {}                         # {CoNLL name: '25%' | '300'}: a random part of that CoNLL
+
+        def item(a):
+            x = {"name": a["ref"], "path": a["path"]}
+            if LB.parse_use(use.get(a["ref"])):          # checked here; '', all, 100% = the whole file
+                x["use"] = str(use[a["ref"]]).strip()
+            return x
+        sp = {"base": b["ref"], "base_path": b["path"], "train": [item(a) for a in inputs["train"]],
+              "eval": [item(a) for a in inputs.get("eval", [])], "epochs": float(P.get("epochs") or 3),
               "lr": float(P.get("lr") or 2e-5), "batch": int(P.get("batch") or 16), "max_len": int(P.get("max_len") or 512),
               "seed": int(P.get("seed") or 13), "threads": int(P.get("threads") or 0) or None, "output": out}
-        from . import labels as LB
         lm = LB.clean_map(P.get("label_map"))
         if lm:
             sp["label_map"] = lm                         # applied by the job to copies of the CoNLLs, before training
-        return "train_bert", sp, f"training {out}" + (f" · {len(lm)} labels mapped" if lm else "")
+        used = [f"{x['name']} {x['use']}" for x in sp["train"] + sp["eval"] if x.get("use")]
+        return "train_bert", sp, f"training {out}" + (f" · {len(lm)} labels mapped" if lm else "") \
+            + (f" · use {', '.join(used)}" if used else "")
     raise ValueError(f"unknown stage {stage}")
 
 

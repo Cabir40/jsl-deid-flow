@@ -65,6 +65,77 @@ def clean_map(m: dict | None) -> dict:
     return out
 
 
+USE_RE = re.compile(r"^\s*(?:(\d+(?:\.\d+)?)\s*%|(\d+))\s*$")
+
+
+def parse_use(v) -> tuple[str, float] | None:
+    """how much of a CoNLL to use: '25%' -> ('pct', 25.0), '300' -> ('n', 300) notes; '', 'all', '100%' -> None (all)"""
+    s = str(v if v is not None else "").strip().lower()
+    if s in ("", "all"):
+        return None
+    m = USE_RE.match(s)
+    if not m:
+        raise ValueError(f"use {v!r}: a share like 25% or a number of notes like 300")
+    if m[1] is not None:
+        pct = float(m[1])
+        if not 0 < pct <= 100:
+            raise ValueError(f"use {v!r}: a share between 0 and 100%")
+        return None if pct == 100 else ("pct", pct)
+    n = int(m[2])
+    if n < 1:
+        raise ValueError(f"use {v!r}: at least 1 note")
+    return ("n", n)
+
+
+def sample_conll(src: Path, dst: Path, use: tuple[str, float], seed: int = 13) -> dict:
+    """a random part of a CoNLL -> dst (the kept units in their file order). The unit is a note (-DOCSTART- block); a
+    file with fewer than 2 notes is sampled by sentence (its -DOCSTART- line kept on top). A number counts notes, or
+    sentences in a file sampled by sentence"""
+    import random
+    lines = Path(src).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    n_doc = sum(1 for x in lines if x.startswith("-DOCSTART-"))
+    head, units, cur = [], [], None
+    if n_doc >= 2:                                       # notes: a -DOCSTART- line starts one
+        unit = "notes"
+        for x in lines:
+            if x.startswith("-DOCSTART-"):
+                cur = [x]; units.append(cur)
+            elif cur is None:
+                head.append(x)
+            else:
+                cur.append(x)
+    else:                                                # sentences: a blank line ends one
+        unit = "sentences"
+        for x in lines:
+            if x.startswith("-DOCSTART-"):
+                head.append(x)
+                continue
+            if not x.strip():
+                if cur:
+                    cur.append(x); cur = None
+                elif units:
+                    units[-1].append(x)                  # extra blank lines stay with the sentence before
+                else:
+                    head.append(x)
+                continue
+            if cur is None:
+                cur = []; units.append(cur)
+            cur.append(x)
+    total = len(units)
+    k = max(1, int(total * use[1] / 100 + 0.5)) if use[0] == "pct" else int(use[1])   # half up, as the page shows it
+    k = min(k, total)
+    keep = sorted(random.Random(seed).sample(range(total), k)) if k < total else list(range(total))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with open(dst, "w", encoding="utf-8") as f:
+        f.writelines(head)
+        for i in keep:
+            u = units[i]
+            f.writelines(u)
+            if u and u[-1].strip():                      # the last unit of the file may end without a blank line
+                f.write("\n")
+    return {"unit": unit, "total": total, "kept": len(keep), "path": str(dst)}
+
+
 def apply_map(src: Path, dst: Path, m: dict) -> dict:
     """src CoNLL -> dst with the labels mapped (O = drop), then I-X that doesn't follow X -> B-X; everything else as is"""
     n_changed, prev = 0, None

@@ -112,6 +112,25 @@ def split_parts(D, df):
     return parts
 
 
+EXISTING = P.get("existing") or "continue"                     # an output that holds saved batches: continue | replace
+BATCH_FILE = re.compile(r"^(batch_\d+\.snappy\.parquet|_tmp_batch_\d+)$")
+
+
+def saved_batches(out_dir, selected_df):
+    """-> ({batch: rows} of the saved batches, a problem or None): each saved batch must hold the same rows as now"""
+    key = "doc_id" if "doc_id" in selected_df.columns else "text"
+    done, bad = {}, []
+    for f in sorted(out_dir.glob("batch_*.snappy.parquet")):
+        k = int(re.match(r"batch_(\d+)\.", f.name)[1])
+        saved = pd.read_parquet(f, columns=[key])[key].astype(str)
+        expected = selected_df.iloc[k * batch_size:(k + 1) * batch_size][key].astype(str)
+        if sorted(saved) != sorted(expected):
+            bad.append(f.name)
+        done[k] = len(saved)
+    return done, (f"{len(bad)} of its {len(done)} saved batches hold other notes than now ({', '.join(bad[:3])}"
+                  f"{' …' if len(bad) > 3 else ''})" if bad else None)
+
+
 # ---- every dataset first (a wrong file fails before Spark starts): its parts and their outputs
 todo_parts = []                                                  # (D, part, notes, output name, gold)
 for i, D in enumerate(DS):
@@ -119,6 +138,31 @@ for i, D in enumerate(DS):
         print(f"\ndataset {i + 1}/{len(DS)}: {D['name']} ({D['kind']})", flush=True)
     df, gold = load_data(D)
     todo_parts += [(D, part, d, o, gold) for part, d, o in split_parts(D, df)]
+
+# ---- outputs that exist already (before Spark starts): continue their saved batches, or replace them
+problems = []
+for D, part, d, o, gold in todo_parts:
+    out_dir = C.place(cfg, "preannotation", f"{o}.parquet")
+    if not out_dir.exists():
+        continue
+    other = sorted(f.name for f in out_dir.iterdir() if not BATCH_FILE.match(f.name))
+    if other:                                                    # not a Prediction output: never touched
+        raise SystemExit(f"Error: {out_dir} holds other files than a Prediction job's batches ({', '.join(other[:3])}): "
+                         "use another output name")
+    if EXISTING == "replace":
+        gone = [f for f in out_dir.iterdir() if BATCH_FILE.match(f.name)]
+        for f in gone:
+            shutil.rmtree(f) if f.is_dir() else f.unlink()
+        if gone:
+            print(f"replace: {o} - its {len(gone)} saved batch files deleted, predicted again", flush=True)
+        continue
+    _, bad = saved_batches(out_dir, d.reset_index(drop=True))
+    if bad:
+        problems.append(o)
+        print(f"{o}: {bad}", flush=True)
+if problems:                                                     # the first line of the error: short (the job list shows 300 chars)
+    raise SystemExit(f"Error: {', '.join(problems)} hold an earlier run with other notes (N sample, split, test size, input or "
+                     "batch size changed): nothing was changed. Run again and choose Replace, or use another output name")
 
 # ---- the pipeline
 spark = start_spark(cfg)
@@ -146,15 +190,9 @@ def run_part(label, part_df, out_name):
     out_dir.mkdir(parents=True, exist_ok=True)
     keep = [c for c in COLS if c in selected_df.columns]
     n_batches = (len(selected_df) + batch_size - 1) // batch_size
-    key = "doc_id" if "doc_id" in keep else "text"
-    done = {}
-    for f in out_dir.glob("batch_*.snappy.parquet"):               # saved batches must hold the same rows as now
-        k = int(re.match(r"batch_(\d+)\.", f.name)[1])
-        saved = pd.read_parquet(f, columns=[key])[key].astype(str)
-        expected = selected_df.iloc[k * batch_size:(k + 1) * batch_size][key].astype(str)
-        assert sorted(saved) == sorted(expected), (f"{f.name} holds other rows than batch {k} now: continue with the same "
-                                                   f"notes, split and batch size, or use another output name")
-        done[k] = len(saved)
+    done, bad = saved_batches(out_dir, selected_df)              # checked before Spark started; again, to be safe
+    if bad:
+        raise SystemExit(f"Error: {out_name}: {bad}. Run again and choose 'Replace', or use another output name")
     todo = [b for b in range(n_batches) if b not in done]
     print(f"{n_batches} batches of {batch_size} -> {out_dir}\n\talready done: {len(done)} batches"
           + (f" | starting with batch {todo[0]}" if todo else " | nothing left to do"), flush=True)

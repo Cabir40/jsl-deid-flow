@@ -57,6 +57,21 @@ def get(kind: str, name: str) -> dict | None:
     return next((i for i in items() if i["kind"] == kind and i["name"] == name), None)
 
 
+def prune_uploads(max_age_s: float = 86400) -> int:
+    """delete uploads that no import job picked up (an import moves its files away) and that are older than a day"""
+    import time
+    n = 0
+    for d in (UPLOADS.iterdir() if UPLOADS.is_dir() else []):
+        try:
+            newest = max([p.stat().st_mtime for p in d.rglob("*")] + [d.stat().st_mtime])
+            if d.is_dir() and time.time() - newest > max_age_s:
+                shutil.rmtree(d, ignore_errors=True)
+                n += 1
+        except OSError:
+            continue
+    return n
+
+
 def check_new(cfg: dict, kind: str, name: str) -> None:
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}")

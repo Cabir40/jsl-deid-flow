@@ -95,10 +95,12 @@ export const api = {
   saveFlow: (name: string, body: { nodes: FlowNode[]; edges: FlowEdge[] }) => req<FlowView>(`/api/flows/${e(name)}`, send("PUT", body)),
   createFlow: (name: string, template: boolean) => req<FlowView>("/api/flows", send("POST", { name, template })),
   flowYaml: (name: string) => req<string>(`/api/flows/${e(name)}/yaml`),
-  runNode: (name: string, nid: string) => req<Job>(`/api/flows/${e(name)}/nodes/${e(nid)}/run`, send("POST")),
+  runNode: (name: string, nid: string, existing?: "continue" | "replace") =>
+    req<Job>(`/api/flows/${e(name)}/nodes/${e(nid)}/run${existing ? `?existing=${existing}` : ""}`, send("POST")),
   runFlow: (name: string) => req<Job>(`/api/flows/${e(name)}/run`, send("POST")),
   library: () => req<Library>("/api/library"),
   downloads: () => req<{ items: { name: string; kind: string; source: any; description: string; relink_bert?: string | null; added: boolean; error: string | null }[]; file: string; error?: string }>("/api/downloads"),
+  uploadStatus: (token: string) => req<{ files: Record<string, number> }>(`/api/library/upload/${e(token)}`),
   libImport: (body: { kind: string; name: string; source: any; relink_bert?: string | null }) => req<any>("/api/library/import", send("POST", body)),
   libRemove: (kind: string, name: string) => req<any>(`/api/library/${e(kind)}/${e(name)}`, send("DELETE")),
   pipelineBert: (name: string) => req<{ pipeline: string; stages: { stage: string; model_dir?: string; utils_dir?: string; ok?: boolean; error?: string }[] }>(`/api/library/pipeline/${e(name)}/bert`),
@@ -139,14 +141,28 @@ export const api = {
   dropSecret: (which: "aws" | "hf") => req<Settings>(`/api/settings/${which}`, send("DELETE")),
 };
 
-/** one file as the raw request body (streams to disk on the server), with upload progress */
-export function uploadFile(token: string, path: string, file: Blob, onProgress: (sent: number) => void): Promise<void> {
+/** one file as the raw request body (streams to disk on the server), with upload progress. Once every byte is sent
+ *  it also asks the server how much arrived: a port forward / proxy can drop the reply to a long upload, and the file
+ *  is complete on the server all the same (onWaiting: everything sent, waiting for the server to confirm) */
+export function uploadFile(token: string, path: string, file: Blob, onProgress: (sent: number) => void, onWaiting?: () => void): Promise<void> {
   return new Promise((resolve, reject) => {
+    let finished = false, timer: ReturnType<typeof setInterval> | undefined;
+    const finish = (err?: Error) => {
+      if (finished) return;
+      finished = true;
+      if (timer) clearInterval(timer);
+      if (err) reject(err); else resolve();
+    };
+    const arrived = () => api.uploadStatus(token).then((r) => (r.files[path] ?? -1) >= file.size).catch(() => false);
     const x = new XMLHttpRequest();
     x.open("PUT", `/api/library/upload/${e(token)}?path=${e(path)}`);
     x.upload.onprogress = (ev) => onProgress(ev.loaded);
-    x.onload = () => (x.status < 300 ? resolve() : reject(new Error(`${path}: ${x.status} ${x.responseText.slice(0, 200)}`)));
-    x.onerror = () => reject(new Error(`${path}: upload failed (network)`));
+    x.upload.onload = () => {                            // every byte handed over: watch the server side too
+      onWaiting?.();
+      timer = setInterval(() => { arrived().then((ok) => { if (ok) finish(); }); }, 3000);
+    };
+    x.onload = () => (x.status < 300 ? finish() : finish(new Error(`${path}: ${x.status} ${x.responseText.slice(0, 200)}`)));
+    x.onerror = () => { arrived().then((ok) => finish(ok ? undefined : new Error(`${path}: upload failed (network)`))); };
     x.send(file);
   });
 }

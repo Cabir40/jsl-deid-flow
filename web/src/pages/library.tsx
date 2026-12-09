@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { api, uploadFile, type Artifact, type Settings } from "../api";
 import { InfoPanel } from "../components/info";
 import { DataViewer, VIEWABLE } from "../components/dataview";
+import { UploadButton, UPLOADABLE } from "../components/upload";
 import { JobsTable } from "../components/jobs";
 import { Modal, Select, TextIn, useApp } from "../components/ui";
 import { KIND_COLOR, KIND_LABEL } from "../stages";
@@ -209,7 +210,8 @@ export function LibraryPage() {
         <JobsTable jobs={imports.slice(0, 6)} onPick={(n) => go(`#/jobs/${n}`)} /></div>}
       {groups.map(([k, items]) => (
         <div className="card mt" key={k}>
-          <header><span className="t" style={{ color: KIND_COLOR[k] }}>{KIND_LABEL[k]}</span><span className="m">{items.length}</span></header>
+          <header><span className="t" style={{ color: KIND_COLOR[k] }}>{KIND_LABEL[k]}</span><span className="m">{items.length}</span>
+            <span className="spacer" />{UPLOADABLE[k] && <UploadButton kind={k} small onDone={reload} />}</header>
           {!items.length ? <div className="empty">none yet</div> :
             <table><thead><tr><th>name</th><th>from</th><th>found</th><th>size</th><th>detail</th><th>path</th><th></th></tr></thead>
               <tbody>{items.map((a) => (

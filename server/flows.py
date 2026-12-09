@@ -141,12 +141,23 @@ def gather(cfg: dict, flow: dict, nid: str, cat: list | None = None) -> dict[str
     return res
 
 
+def _untouched(path: str | None, since: float) -> bool:
+    """nothing in the output (the folder, or its files one level down) changed since the job started"""
+    if not path or not since:
+        return False
+    p = Path(path)
+    try:
+        return max([p.stat().st_mtime] + ([f.stat().st_mtime for f in p.iterdir()] if p.is_dir() else [])) < since
+    except OSError:
+        return False
+
+
 def derive(cfg: dict, flow: dict, state: dict) -> dict:
     """the live status of every node: stages from their latest job, data nodes from the disk"""
     cat = S.catalog(cfg)
     nodes = {n["id"]: n for n in flow["nodes"]}
     runs_dir = Path(cfg["runs_dir"])
-    out = {}
+    out, started = {}, {}
     for n in flow["nodes"]:
         if n["type"] != "stage":
             continue
@@ -160,6 +171,7 @@ def derive(cfg: dict, flow: dict, state: dict) -> dict:
             status = {"running": "run"}.get(s["status"], s["status"])
             out[n["id"]] = {"status": status, "job": s["name"], "progress": s["progress"], "result": s["result"],
                             "error": s["error"], "duration": s["duration"], "runs": len(runs), "missing": miss}
+            started[n["id"]] = s.get("started") or 0
         else:
             out[n["id"]] = {"status": "new" if miss else "notrun", "missing": miss, "runs": 0}
     producer = {e["to"]: e["from"] for e in flow["edges"] if nodes.get(e["from"], {}).get("type") == "stage"}
@@ -170,6 +182,8 @@ def derive(cfg: dict, flow: dict, state: dict) -> dict:
         d = {"exists": bool(a["exists"]), "path": a["path"], "detail": a["detail"]}
         if n["id"] in producer:
             ps = out.get(producer[n["id"]], {}).get("status")
+            if ps == "failed" and d["exists"] and _untouched(a["path"], started.get(producer[n["id"]], 0)):
+                ps = None                                # a failed run that wrote nothing to it: what is there is complete
             d["state"] = "partial" if (d["exists"] and ps in ("run", "stopped", "failed")) else \
                 ("ready" if d["exists"] else "planned")
         else:
@@ -210,7 +224,7 @@ def plan(flow: dict, derived: dict) -> list[dict]:
     return out
 
 
-def run_stage(cfg: dict, name: str, nid: str) -> Path:
+def run_stage(cfg: dict, name: str, nid: str, existing: str | None = None) -> Path:
     flow = load(name)
     node = next((n for n in flow["nodes"] if n["id"] == nid and n["type"] == "stage"), None)
     if node is None:
@@ -228,6 +242,9 @@ def run_stage(cfg: dict, name: str, nid: str) -> Path:
                 a["path"] = str(LB_.mapped_path(cfg, Path(a["path"]), a["label_map"]))
     step, params, label = S.build(cfg, node["stage"], inputs, node.get("params") or {})
     params["_flow"] = {"flow": name, "node": nid}
+    if existing and step == "prediction":               # its outputs hold saved batches: continue (default) | replace
+        params["existing"] = existing
+        label += " · replace" if existing == "replace" else ""
     job = J.start(cfg, step, params, f"{name} · {node['name']} · {label}")
     add_run(name, nid, job.name)
     return job

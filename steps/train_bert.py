@@ -23,6 +23,20 @@ def conll_path(x):
 base = P.get("base_path") or bert[P["base"]]
 train_paths = [conll_path(x) for x in P["train"]]
 eval_paths = [conll_path(x) for x in P.get("eval") or []]
+for role, items, paths in (("train", P["train"], train_paths), ("eval", P.get("eval") or [], eval_paths)):
+    for i, x in enumerate(items):                        # use: a random part of the CoNLL (a copy in the job folder)
+        if not (isinstance(x, dict) and x.get("use")):
+            continue
+        from pathlib import Path
+        from server import labels as LBL
+        u, seed = LBL.parse_use(x["use"]), int(P.get("seed") or 13)
+        if not u:
+            continue
+        tag = f"{u[1]:g}pct" if u[0] == "pct" else f"{int(u[1])}"
+        r = LBL.sample_conll(Path(paths[i]), job / "data" / f"{role}_{i}_{Path(paths[i]).stem}_use_{tag}.conll", u, seed)
+        paths[i] = r["path"]
+        print(f"use {x['use']} of {x['name']} ({role}): {r['kept']:,} of {r['total']:,} {r['unit']} (random, seed {seed}; "
+              "the same use and seed give the same part)", flush=True)
 if P.get("label_map"):                                   # the training stage's label map: on copies, never the files
     import json
     from pathlib import Path

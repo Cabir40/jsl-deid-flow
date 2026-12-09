@@ -9,6 +9,7 @@ import { Params } from "../components/jobs";
 import { InfoPanel } from "../components/info";
 import { DataViewer, VIEWABLE } from "../components/dataview";
 import { RulePicker, RuleSetSelect } from "../components/rules";
+import { UploadButton, UPLOADABLE } from "../components/upload";
 import { TrainMapPanel } from "./TrainMapPanel";
 import { Modal, NumIn, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
 import { connectionProblem, defaults, FIELDS, fieldHelp, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown } from "../stages";
@@ -114,6 +115,8 @@ function FlowEditor({ edit }: { edit: boolean }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [derived, setDerived] = useState<Record<string, Derived>>({});
+  const [inspW, setInspW] = useState(() => Number(localStorage.getItem("deidflow.inspW")) || INSP_W);
+  useEffect(() => { localStorage.setItem("deidflow.inspW", String(inspW)); }, [inspW]);
   const [plan, setPlan] = useState<PlanItem[]>([]);
   const [runner, setRunner] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState(0);
@@ -146,6 +149,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
     if (!name) return;
     localStorage.setItem("deidflow.flow", name);
     api.flow(name).then((v) => {
+      preSig.current = {};
       applyView(v); hist.current = []; setHistN(0); setSel(null);
       setTimeout(() => rf.fitView({ padding: 0.15, duration: 250 }), 80);
     }).catch((e) => toast(e.message, "err"));
@@ -270,8 +274,10 @@ function FlowEditor({ edit }: { edit: boolean }) {
     setDirty(true);
     toast(`moved the label map into ${stages.length} stage${stages.length > 1 ? "s" : ""} · Save to keep it`);
   };
-  // a Prediction stage's output boxes follow its datasets and split (predictionOutputs): run after every edit, so connecting,
-  // disconnecting, picking another dataset, renaming the output or changing the split all keep them right
+  // a Prediction stage's output boxes follow its datasets and split (predictionOutputs): connecting, disconnecting,
+  // picking another dataset, renaming the output or changing the split all update them. Only such a change does: a box
+  // you delete stays deleted (preSig = what decided each stage's outputs when last looked at; reset when a flow loads)
+  const preSig = useRef<Record<string, string>>({});
   const reconcilePreOutputs = () => {
     const cur = S.current;
     const nd: Record<string, FlowNode> = { ...cur.defs };
@@ -281,6 +287,9 @@ function FlowEditor({ edit }: { edit: boolean }) {
       const p_ = st.params || {}, out = String(p_.output || "");
       const refs = cur.edges.filter((e) => e.target === st.id && cur.defs[e.source]?.type === "data" && PREDICTION_INPUTS.includes(cur.defs[e.source]?.kind || ""))
         .map((e) => cur.defs[e.source].ref || "");
+      const sig = JSON.stringify([out, refs, p_.split || "all"]), prev = preSig.current[st.id];
+      preSig.current[st.id] = sig;
+      if (prev === undefined || prev === sig) continue;                    // first look, or nothing that decides its outputs changed
       if (refs.length > 1 && refs.some((r) => !r)) continue;               // a dataset not picked yet
       const want = predictionOutputs(out, refs, p_.split).flat();
       const have = cur.edges.filter((e) => e.source === st.id && cur.defs[e.target]?.type === "data").map((e) => e.target);
@@ -445,9 +454,28 @@ function FlowEditor({ edit }: { edit: boolean }) {
     if (dirty) return toast("save the flow first", "err");
     api.runFlow(name).then((j) => { toast(`▶ running the flow · job ${j.name}`, "ok"); refreshStatus(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
   };
-  const runStage = (id: string) => {
+  const runStage = (id: string, existing?: "continue" | "replace") => {
     if (dirty) return toast("save the flow first", "err");
-    api.runNode(name, id).then((j) => { toast(`started ${j.name}`, "ok"); refreshStatus(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
+    // Prediction: outputs that hold saved batches -> continue them, or replace them (Resume of a stopped run: continue)
+    const status = derived[id]?.status;
+    const have = Object.keys(producer).filter((o) => producer[o] === id && derived[o]?.exists);
+    if (!existing && defs[id]?.stage === "prediction" && have.length && status !== "stopped") {
+      const names = have.map((o) => defs[o]?.ref || o), go_ = (x: "continue" | "replace") => { setModal(null); runStage(id, x); };
+      setModal(
+        <Modal title={`${names.join(", ")} already exist${names.length === 1 ? "s" : ""}`} onClose={() => setModal(null)}
+          actions={<><button className="btn" onClick={() => setModal(null)}>Cancel</button>
+            <button className="btn" onClick={() => go_("continue")}>Continue them</button>
+            <button className="btn primary" onClick={() => go_("replace")}>Replace them</button></>}>
+          <ul>{have.map((o) => <li key={o}>{defs[o]?.ref} · {derived[o]?.detail || "on disk"}</li>)}</ul>
+          <div><b>Replace</b>: delete their saved batches and predict again with the settings as they are now
+            (N sample, split, test size, input).</div>
+          <div className="mt"><b>Continue</b>: keep the saved batches and predict only the missing ones, e.g. after a crash.
+            Works only with the same notes and settings as the run that saved them; otherwise the job stops within seconds and
+            changes nothing.</div>
+        </Modal>);
+      return;
+    }
+    api.runNode(name, id, existing).then((j) => { toast(`started ${j.name}`, "ok"); refreshStatus(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
   };
   const stopJob = (job: string) => api.stop(job).then(() => { toast(`stopped ${job}`); refreshStatus(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
   const newFlow = () => {
@@ -502,9 +530,18 @@ function FlowEditor({ edit }: { edit: boolean }) {
   const fx: FlowCtxT = { defs, derived, mode, sel, cfg, missing, producer, askDelete };
   const count = (st: string) => stageIds.filter((id) => stageStatus(fx, id) === st).length;
 
+  // the inspector's width: drag its left edge (300 px to 60 % of the window), remembered; double-click = the default
+  const startResize = (e: { preventDefault: () => void }) => {
+    e.preventDefault();
+    const clamp = (w: number) => Math.round(Math.max(300, Math.min(w, window.innerWidth * 0.6)));
+    const move = (ev: MouseEvent) => setInspW(clamp(window.innerWidth - ev.clientX));
+    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); document.body.classList.remove("resizing"); };
+    window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); document.body.classList.add("resizing");
+  };
+
   return (
     <FlowCtx.Provider value={fx}>
-      <div className={`flowpage ${mode === "edit" ? "editing" : "monitor"}`}>
+      <div className={`flowpage ${mode === "edit" ? "editing" : "monitor"}`} style={{ gridTemplateColumns: `minmax(0, 1fr) ${inspW}px` }}>
         <div className="ftool">
           <h1>Flow</h1>
           <div style={{ width: 170 }}>
@@ -544,6 +581,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
           <div className="statusline">{Object.keys(defs).length} nodes · {stageIds.length} stages · <b className="g">{count("done")} done</b> · <b className="y">{count("run")} running</b>
             {count("stopped") > 0 && <> · {count("stopped")} stopped</>}{count("failed") > 0 && <> · <b className="r">{count("failed")} failed</b></>} · {count("notrun")} not run
             {count("new") > 0 && <> · <b className="y">{count("new")} need input</b></>}</div>
+          <div className="insp-drag" title="drag: the panel's width · double-click: default" onMouseDown={startResize} onDoubleClick={() => setInspW(INSP_W)} />
         </div>
         <Inspector name={name} sel={sel} mode={mode} defs={defs} edges={edges} derived={derived} plan={plan} runner={runner} savedAt={savedAt} dirty={dirty}
           fx={fx} setSel={setSel} setMode={setMode} updateDef={updateDef} setRole={setRole} disconnect={disconnect}
@@ -588,18 +626,47 @@ interface InspProps {
   moveMap: (dataId: string) => void;
 }
 
-function JobMini({ job }: { job: string }) {
+/** the stage's job: CPU / RAM and its log; while it runs a longer live log (+ the progress bar when the inspector has none) */
+/** Train ModernBERT: how much of a CoNLL input to use (a random part, the same each run), next to the file's size */
+function UseRow({ node, value, edit, onChange }: { node: FlowNode; value: string; edit: boolean; onChange: (v: string) => void }) {
+  const [inf] = usePoll(() => api.info("conll", node.ref!, node.source || "config"), 0, [node.ref, node.source]);
+  const num = (k: string) => Number((inf?.facts.find((f) => f[0] === k)?.[1] || "").replace(/,/g, "")) || 0;
+  const notes = num("notes"), sents = num("sentences");
+  const unit = notes >= 2 ? "notes" : "sentences", total = notes >= 2 ? notes : sents;   // as the job: a 1-note file by sentence
+  const v = value.trim().toLowerCase(), m = /^(\d+(?:\.\d+)?)\s*%$|^(\d+)$/.exec(v);
+  const bad = !!v && v !== "all" && (!m || (m[1] != null ? !(+m[1] > 0 && +m[1] <= 100) : +m[2] < 1));
+  const k = !m || !total ? null : m[1] != null ? Math.max(1, Math.round((total * +m[1]) / 100)) : Math.min(+m[2], total);
+  const size = inf ? `${notes.toLocaleString()} notes · ${sents.toLocaleString()} sentences` : "…";
+  const say = bad ? "a share like 25% or a number of notes like 300"
+    : k != null && k < total ? `→ ${k.toLocaleString()} of ${total.toLocaleString()} ${unit}` : `all · ${size}`;
+  return (
+    <div className="userow" title="a random part of this CoNLL, the same each run (the stage's seed); empty / all / 100% = the whole file">
+      <span>use</span>
+      {edit ? <input className={`in ${bad ? "bad" : ""}`} value={value} placeholder="all" onChange={(e) => onChange(e.target.value)} />
+        : <b>{value || "all"}</b>}
+      <span className={bad ? "r" : "muted"}>{say}</span>
+    </div>
+  );
+}
+
+const INSP_W = 420;                                               // the inspector's default width (px)
+
+function JobMini({ job, running, progress }: { job: string; running?: boolean; progress?: Derived["progress"] }) {
   const { go } = useApp();
-  const [j] = usePoll(() => api.job(job, 8), 3000, [job]);
+  const [j] = usePoll(() => api.job(job, 30), 3000, [job]);
+  const pre = useRef<HTMLPreElement>(null);
+  const tail = (j?.log || "").split("\n").slice(running ? -20 : -6).join("\n");
+  useEffect(() => { if (running && pre.current) pre.current.scrollTop = pre.current.scrollHeight; }, [tail, running]);   // follow the end
   if (!j) return null;
   const res = j.resources || [], last = res[res.length - 1];
   return (
     <div className="sec">
-      <h4>job <span className="a" onClick={() => go(`#/jobs/${j.name}`)}>open ↗</span></h4>
+      <h4>{running ? "job log · live" : "job"} <span className="a" onClick={() => go(`#/jobs/${j.name}`)}>full log ↗</span></h4>
+      {progress && <div style={{ marginBottom: 8 }}><ProgressBar p={progress} status="running" /></div>}
       <div className="kv"><span>job</span><span>{j.name}</span><span>started</span><span>{fmtTime(j.started)} · {fmtDur(j.duration)}</span>
         {last && <><span>job CPU · RAM</span><span>{last.job_cores.toFixed(1)} cores · {last.job_ram_gb.toFixed(1)} GB</span></>}</div>
       {res.length > 1 && <div className="mt"><Spark pts={res.map((r) => [r.t, r.job_cores])} color="#f2b441" height={46} /></div>}
-      <pre className="tail mt">{(j.log || "").split("\n").slice(-6).join("\n") || "(no output yet)"}</pre>
+      <pre ref={pre} className="tail mt" style={running ? { maxHeight: 300 } : undefined}>{tail || "(no output yet)"}</pre>
     </div>
   );
 }
@@ -683,7 +750,10 @@ function Inspector(p: InspProps) {
         {edit && !made && <div className="sec"><div className="field"><label>which {KIND_LABEL[n.kind!]}</label>
           <Select value={`${n.source}:${n.ref}`} options={[...(n.ref && !options.some((o) => o.ref === n.ref && o.source === n.source) ? [{ value: `${n.source}:${n.ref}`, label: `${n.ref} (not found)` }] : []),
             ...options.map((o) => ({ value: `${o.source}:${o.ref}`, label: `${o.ref} · ${o.source === "app" ? "app" : "config"}${o.exists === false ? " · missing" : ""}` }))]}
-            onChange={(v) => { const [source, ...r] = v.split(":"); p.updateDef(sel, { source: source as any, ref: r.join(":") }); }} /></div></div>}
+            onChange={(v) => { const [source, ...r] = v.split(":"); p.updateDef(sel, { source: source as any, ref: r.join(":") }); }} /></div>
+          {UPLOADABLE[n.kind!] && <div className="row" style={{ gap: 8, alignItems: "center", marginTop: 8 }}>
+            <UploadButton kind={n.kind!} small onDone={(name) => p.updateDef(sel, { source: "config", ref: name })} />
+            <span className="note" style={{ margin: 0 }}>{UPLOADABLE[n.kind!].what}</span></div>}</div>}
         {edit && made && <div className="sec note">the name is set by <b style={{ color: "var(--text)" }}>{defs[made]?.name}</b>'s "save as"</div>}
         {n.ref && <InfoPanel kind={n.kind!} refName={n.ref} source={n.source || "config"} />}
         <div className="sec"><div className="kv">
@@ -719,12 +789,16 @@ function Inspector(p: InspProps) {
         </div>)}
       <div className="sec"><h4>inputs</h4>
         {ins.map((e) => { const s = defs[e.source]; if (!s) return null; const role = (e.data as any)?.role || "train"; return (
-          <div key={e.id} className="inrow"><i style={{ background: KIND_COLOR[s.kind!] || "#8592a3" }} /><span className="nm">{s.ref || s.name}</span>
+          <Fragment key={e.id}>
+          <div className={`inrow ${roleable && s.kind === "conll" && s.ref ? "withuse" : ""}`}><i style={{ background: KIND_COLOR[s.kind!] || "#8592a3" }} /><span className="nm">{s.ref || s.name}</span>
             {roleable && s.kind === "conll" && (edit
               ? <span className={`role ${role}`} title="click: train ↔ eval" onClick={() => p.setRole(e.id, role === "eval" ? "train" : "eval")}>{role}</span>
               : <span className={`role ${role}`}>{role}</span>)}
             {edit && <span className="x" title="disconnect" onClick={() => p.disconnect(e.id)}>✕</span>}
-          </div>); })}
+          </div>
+          {roleable && s.kind === "conll" && s.ref && <UseRow node={s} edit={edit} value={String((params.use || {})[s.ref] ?? "")}
+            onChange={(v) => p.updateDef(sel, { params: { ...params, use: { ...(params.use || {}), [s.ref!]: v } } }, `${sel}:use`)} />}
+          </Fragment>); })}
         {!edit && miss.map((m) => <div key={m} className="need">{m}</div>)}
         {edit && spec && spec.inputs.map((i) => {
           const n_ = ins.filter((e) => { const s_ = defs[e.source]; return s_?.type === "data" && i.kinds.includes(s_.kind!) && (i.role == null || ((e.data as any)?.role || "train") === i.role); }).length;
@@ -773,7 +847,7 @@ function Inspector(p: InspProps) {
               <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || String(params[f.key])}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
         {edit && d.status === "run" && <div className="note">running: changes apply to the next run</div>}
       </div>
-      {!edit && d.job && <JobMini job={d.job} />}
+      {d.job && (!edit || st === "run") && <JobMini job={d.job} running={st === "run"} progress={edit && st === "run" ? d.progress : undefined} />}   {/* edit mode: while it runs */}
       <div className="sec acts">
         {st === "run" && d.job && <button className="btn danger" onClick={() => p.stopJob(d.job!)}>■ Stop</button>}
         {st === "run" && d.job && <button className="btn" title={`the running job ${d.job}: progress and live log`} onClick={() => go(`#/jobs/${d.job}`)}>Open job ↗</button>}

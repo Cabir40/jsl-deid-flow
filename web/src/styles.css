@@ -166,7 +166,7 @@ select.in { cursor: pointer; }
 .need { font: 12px var(--mono); color: var(--amber); background: #2a2210; border: 1px dashed #6a5220; border-radius: 5px; padding: 7px 9px; margin-bottom: 6px; }
 
 /* ---------------- flow page ---------------- */
-.flowpage { display: grid; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: 46px minmax(0, 1fr); height: 100%; }
+.flowpage { display: grid; grid-template-columns: minmax(0, 1fr) 420px; grid-template-rows: 46px minmax(0, 1fr); height: 100%; }
 .ftool { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--line); background: #0d1117; min-width: 0; }
 .ftool h1 { font-size: 14px; }
 .seg { display: inline-flex; border: 1px solid var(--line2); border-radius: 6px; overflow: hidden; flex: none; }
@@ -178,6 +178,9 @@ select.in { cursor: pointer; }
 .dirty { font: 12px var(--mono); color: var(--amber); white-space: nowrap; }
 .canvas { position: relative; min-width: 0; background: #0a0d12; }
 .canvas .react-flow { background: transparent; }
+.insp-drag { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 8; }
+.insp-drag:hover, body.resizing .insp-drag { background: linear-gradient(to right, transparent 3px, var(--blue) 3px); }
+body.resizing { cursor: col-resize; user-select: none; }
 .palette { position: absolute; left: 10px; top: 10px; bottom: 10px; width: 186px; background: rgba(13, 17, 23, .97); border: 1px solid var(--line2); border-radius: 8px; padding: 10px; overflow: auto; z-index: 5; }
 .palette h6 { margin: 4px 2px 6px; font: 500 10.5px var(--mono); color: var(--dim); text-transform: uppercase; letter-spacing: .08em; }
 .pi { display: flex; align-items: center; gap: 8px; padding: 6px 7px; border-radius: 5px; color: var(--text); cursor: grab; font-size: 12.5px; border: 1px solid transparent; user-select: none; }
@@ -249,6 +252,11 @@ select.in { cursor: pointer; }
 .inrow .role { margin-left: auto; font-size: 10.5px; cursor: pointer; padding: 0 6px; border-radius: 3px; border: 1px solid var(--line2); color: var(--muted); flex: none; }
 .inrow .role.eval { color: var(--violet); border-color: #4b3f75; }
 .inrow.click { cursor: pointer; } .inrow.click:hover { border-color: #43536a; }
+.inrow.withuse { margin-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.userow { display: flex; align-items: center; gap: 8px; font: 11.5px var(--mono); color: var(--muted); padding: 4px 8px 5px; margin-bottom: 6px; border: 1px solid var(--line2); border-top: none; border-radius: 0 0 5px 5px; background: #0f141b; min-width: 0; }
+.userow .in { width: 64px; flex: none; padding: 2px 6px; font-size: 11.5px; } .userow .in.bad { border-color: var(--red); }
+.userow b { color: var(--text); font-weight: 500; } .userow > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.userow .r { color: var(--red); }
 .tail { font: 11px/1.55 var(--mono); background: #0a0d12; border: 1px solid var(--line); color: #aeb9c7; padding: 8px 10px; border-radius: 5px; white-space: pre-wrap; word-break: break-word; max-height: 170px; overflow: auto; margin: 0; }
 .big { font: 500 22px var(--mono); }
 .acts { display: flex; gap: 8px; flex-wrap: wrap; }

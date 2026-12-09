@@ -622,12 +622,15 @@ def flow_yaml(name: str):
 
 
 @app.post("/api/flows/{name}/nodes/{nid}/run")
-def run_node(name: str, nid: str):
+def run_node(name: str, nid: str, existing: str | None = None):
+    """existing (Prediction): its outputs hold saved batches -> continue them (default) | replace them"""
     c = cfg()
     if F.runner(c, name):
         bad(ValueError("the whole flow is running: stop it first, or wait"), 409)
+    if existing not in (None, "continue", "replace"):
+        bad(ValueError("existing: continue or replace"))
     try:
-        job = F.run_stage(c, name, nid)
+        job = F.run_stage(c, name, nid, existing)
     except (ValueError, FileNotFoundError, KeyError) as e:
         bad(e)
     return JI.summary(c, job)
@@ -713,6 +716,7 @@ async def library_upload(token: str, request: Request, path: str = Query(...)):
     """the browser sends each file as the raw request body (streamed to disk, any size)"""
     if not LB.TOKEN_RE.match(token):
         bad(ValueError("bad upload token"))
+    LB.prune_uploads()                                   # uploads no import ever picked up (> 1 day old)
     rel = Path(path)
     if rel.is_absolute() or ".." in rel.parts or not rel.parts:
         bad(ValueError(f"bad file path {path!r}"))
@@ -730,6 +734,16 @@ async def library_upload(token: str, request: Request, path: str = Query(...)):
         if buf:
             await run_in_threadpool(f.write, bytes(buf)); n += len(buf)
     return {"path": str(rel), "bytes": n}
+
+
+@app.get("/api/library/upload/{token}")
+def library_upload_status(token: str):
+    """what has arrived of an upload: {files: {path: bytes on disk}} (the browser checks this when a proxy drops the
+    reply to its PUT)"""
+    if not LB.TOKEN_RE.match(token):
+        bad(ValueError("bad upload token"))
+    base = LB.UPLOADS / token
+    return {"files": {str(p.relative_to(base)): p.stat().st_size for p in base.rglob("*") if p.is_file()} if base.is_dir() else {}}
 
 
 @app.get("/api/downloads")
