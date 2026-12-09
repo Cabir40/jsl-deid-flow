@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Config, type System } from "./api";
 import { AppCtx } from "./components/ui";
 import { FlowPage } from "./flow/FlowPage";
 import { LibraryPage } from "./pages/library";
 import { ConfigPage } from "./pages/config";
 import { JobsPage, Overview, StagePage } from "./pages/pages";
-import { STAGE_ORDER, STAGE_PAGE } from "./stages";
+import { stagePage } from "./stages";
 import { usePoll } from "./util";
 
 function useHash() {
@@ -33,6 +33,7 @@ function TopBar({ sys, cfg, running, go, page }: { sys: System | null; cfg: Conf
       <div className="meter">RAM <div className="bar"><div style={{ width: `${ram}%`, background: ram > 90 ? "var(--red)" : "var(--blue)" }} /></div><b>{sys?.ram_used_gb?.toFixed(0) ?? "…"}</b>/{sys?.ram_total_gb?.toFixed(0) ?? "…"} GB</div>
       <span className="spacer" />
       {cfg && !cfg.license?.present && <span className="chip warn" style={{ cursor: "pointer", color: "var(--red)", borderColor: "#5a2522" }} onClick={() => go("#/config")}>no JSL licence</span>}
+      {cfg?.license?.present && cfg.license.libs && !cfg.license.libs.ok && <span className="chip warn" style={{ cursor: "pointer" }} title="Spark jobs fail until the libraries match the licence" onClick={() => go("#/config")}>update libraries to {cfg.license.libs.licence?.[0]}</span>}
       {cfg && <span className={`chip ${cfg.ok === cfg.total ? "ok" : "warn"}`} style={{ cursor: "pointer" }} onClick={() => go("#/config")} title={cfg.path}>
         config.yaml {cfg.ok === cfg.total ? "✓" : "!"} {cfg.ok}/{cfg.total}</span>}
       <button className="btn primary" onClick={() => (page === "flow" ? window.dispatchEvent(new Event("deidflow:edit")) : go("#/flow/edit"))}>+ New stage</button>
@@ -82,7 +83,7 @@ export function App() {
 
   let body;
   if (page === "overview") body = <Overview />;
-  else if (page === "stage" && STAGE_PAGE[parts[1]]) body = <StagePage stage={parts[1]} />;
+  else if (page === "stage" && cfg?.stages[parts[1]]) body = <StagePage stage={parts[1]} />;
   else if (page === "jobs") body = <JobsPage name={parts[1] ? decodeURIComponent(parts[1]) : undefined} />;
   else if (page === "data") body = <LibraryPage />;
   else if (page === "config") body = <ConfigPage />;
@@ -96,8 +97,10 @@ export function App() {
           <h6>Flow</h6>
           {nav("#/flow", "◈", "Flow")}
           {nav("#/overview", "⌂", "Overview", running.length || undefined)}
-          <h6>Stages</h6>
-          {STAGE_ORDER.map((s) => nav(`#/stage/${s}`, STAGE_PAGE[s].n, STAGE_PAGE[s].title, runningOf(cfg?.stages[s]?.step || s) || undefined))}
+          {(cfg?.groups || []).filter((g) => g.stages.length).map((g) => <Fragment key={g.key}>
+            <h6>{g.label}</h6>
+            {g.stages.map((s) => nav(`#/stage/${s}`, cfg!.stages[s].icon, stagePage(cfg, s)!.title, runningOf(cfg!.stages[s].step) || undefined))}
+          </Fragment>)}
           <h6>Workspace</h6>
           {nav("#/jobs", "≡", "All jobs", jobs?.length, true)}
           {nav("#/data", "◫", "Data & models")}

@@ -33,6 +33,9 @@ KINDS = {
     "pipeline": {"label": "Spark NLP pipeline", "hint": "saved PipelineModel folder (metadata/ + stages/), zipped or as a folder"},
     "guard": {"label": "guard model", "hint": "folder with questions.json, code/inference.py, encoder/, tokenizer/, model.safetensors"},
     "base_pipeline": {"label": "JSL pretrained pipeline", "hint": "a JSL model name, downloaded with the licence on first use"},
+    "ner": {"label": "Spark NER model", "hint": "a saved MedicalNerModel / MedicalBertForTokenClassifier folder, or a models/ner folder of the app"},
+    "rule_based": {"label": "rule set", "hint": "rules.yaml, a saved rule model, a ContextualParser .json, or regex~LABEL / phrase#LABEL lines"},
+    "pretrained": {"label": "pretrained model", "hint": "a JSL Models Hub NER model name, downloaded with the licence on first use"},
 }
 ARCHIVES = (".zip", ".tar", ".tar.gz", ".tgz")
 UPLOADS = C.HOME / "cache" / "uploads"           # files sent by the browser, before their import job
@@ -77,13 +80,14 @@ def check_new(cfg: dict, kind: str, name: str) -> None:
         raise ValueError(f"unknown kind {kind!r}")
     if not NAME_RE.match(name or ""):
         raise ValueError("name: letters, digits, _ . - only (up to 80)")
-    sec, sub = C.KIND_SECTION[kind]
-    if name in (cfg[sec].get(sub) or {}) or get(kind, name):
-        raise ValueError(f"there is already a {KINDS[kind]['label']} named {name}")
-    if kind in C.LAYOUT and kind != "base_pipeline":
+    what = KINDS[kind]["label"]
+    sec, sub = C.KIND_SECTION.get(kind, (None, None))
+    if (sec and name in (cfg[sec].get(sub) or {})) or get(kind, name):
+        raise ValueError(f"there is already a {what} named {name}")
+    if kind in C.LAYOUT and kind not in C.BY_NAME:
         found = C.trained_models(cfg) if kind == "bert" else C.app_outputs(cfg, kind)
         if name in found or C.place(cfg, kind, name, make=False).exists():
-            raise ValueError(f"there is already a {KINDS[kind]['label']} named {name} in {C.place(cfg, kind, make=False)}")
+            raise ValueError(f"there is already a {what} named {name} in {C.place(cfg, kind, make=False)}")
 
 
 def size_of(p: Path) -> int:
@@ -95,7 +99,7 @@ def size_of(p: Path) -> int:
 def register(kind: str, name: str, path: Path | None, source: dict, ref: str | None = None, note: str = "") -> dict:
     its = [i for i in items() if not (i["kind"] == kind and i["name"] == name)]
     entry = {"kind": kind, "name": name}
-    if kind == "base_pipeline":
+    if kind in C.BY_NAME:
         entry["ref"] = ref
     else:
         p = Path(path).resolve()
@@ -206,7 +210,35 @@ def find_root(kind: str, folder: Path) -> Path:
         if dirs:
             return _shallowest(dirs)
         raise ValueError("no guard model folder (questions.json + code/inference.py) found")
+    if kind == "ner":
+        dirs = [p.parent for p in files if p.name == "meta.json" and (p.parent / "model" / "metadata").is_dir()]
+        if dirs:
+            return _shallowest(dirs)
+        raise ValueError("no NER model folder (meta.json + model/) found")
     raise ValueError(f"unknown kind {kind}")
+
+
+NER_CLASSES = {"MedicalNerModel": "ner", "MedicalBertForTokenClassifier": "bert_ner"}
+
+
+def wrap_ner(folder: Path, name: str) -> None:
+    """an uploaded saved Spark NER stage (model.write().save(...) in a notebook) -> the app's layout: <x>/meta.json + <x>/model/
+    (steps/nermodel.py adds its embeddings and converter when a pipeline is built). An app NER model stays as it is"""
+    from server.rules import spark_class
+    if any((p.parent / "model" / "metadata").is_dir() for p in folder.rglob("meta.json")):
+        return
+    hits = [d.parent for d in sorted(folder.rglob("metadata")) if d.is_dir() and spark_class(d.parent) in NER_CLASSES]
+    if len(hits) != 1:
+        raise ValueError(f"{len(hits)} saved NER models found: upload one (MedicalNerModel or MedicalBertForTokenClassifier; from a trained "
+                         "pipeline save its NER stage, e.g. ner_model.stages[-1])")
+    from steps.nermodel import prefix
+    cls, box = spark_class(hits[0]), folder / "_ner_model"
+    box.mkdir()
+    (box / "model").mkdir()
+    for f in [p for p in hits[0].iterdir() if p != box]:
+        shutil.move(str(f), box / "model" / f.name)
+    (box / "meta.json").write_text(json.dumps({"type": "spark_stage", "class": cls, "kind": NER_CLASSES[cls], "title": f"uploaded {cls}",
+                                               "labels": [], "reads": ["splitter", "token"], "chunk_col": f"{prefix(name)}_chunk"}, indent=1))
 
 
 # ---------------------------------------------------------------- ModernBERT stage of saved pipelines
@@ -288,6 +320,8 @@ def license_status(cfg: dict) -> dict:
                       aws=bool(k.get("AWS_ACCESS_KEY_ID")))
         except Exception as e:                                  # noqa: BLE001
             st.update(ok=False, error=f"unreadable: {e}")
+    from deidflow import jsllibs
+    st["libs"] = jsllibs.status(cfg)                             # the versions the jobs use, and whether they fit the licence
     return st
 
 
@@ -359,8 +393,8 @@ def downloads(cfg: dict) -> dict:
             err = f"unknown kind {kind!r}"
         elif not NAME_RE.match(name):
             err = "name: letters, digits, _ . - only"
-        elif src.get("type") not in ("url", "hf", "s3", "jsl") or (src.get("type") == "jsl") != (kind == "base_pipeline"):
-            err = "source: {type: url | hf | s3} (or jsl for a base_pipeline)"
+        elif src.get("type") not in ("url", "hf", "s3", "jsl") or (src.get("type") == "jsl") != (kind in C.BY_NAME):
+            err = "source: {type: url | hf | s3} (or jsl for a base_pipeline / pretrained)"
         sec, sub = C.KIND_SECTION.get(kind, ("", "")) if kind in KINDS else ("", "")
         added = bool(kind in KINDS and (name in ((cfg.get(sec) or {}).get(sub) or {}) or get(kind, name)))
         out.append({"name": name, "kind": kind, "source": src, "description": str(it.get("description") or ""),

@@ -16,6 +16,8 @@ from pathlib import Path
 
 import yaml
 
+from . import pretrained
+
 APP_DIR = Path(__file__).resolve().parents[1]
 HOME = Path(os.environ.get("DEIDFLOW_HOME") or APP_DIR).expanduser().resolve()
 os.environ["DEIDFLOW_HOME"] = str(HOME)                       # ${DEIDFLOW_HOME} in config values, and for the jobs
@@ -33,7 +35,9 @@ LAYOUT = {"base_pipeline": ("models", "base_pipelines"), "pipeline": ("models", 
 # library kind -> where its entries go in the config
 KIND_SECTION = {"notes": ("data", "notes"), "conll": ("data", "conll"), "preannotation": ("data", "preannotation"),
                 "pipeline": ("models", "pipelines"), "bert": ("models", "bert"), "base_pipeline": ("models", "base_pipelines"),
-                "guard": ("models", "guards")}
+                "guard": ("models", "guards"), "pretrained": ("models", "pretrained"),
+                "ner": ("models", "ner")}
+BY_NAME = ("base_pipeline", "pretrained")          # JSL Models Hub names: no file of their own, downloaded on first use
 
 
 def _expand(v):
@@ -76,12 +80,13 @@ def load(path: str | Path = DEFAULT_CONFIG) -> dict:
     cfg["data"], cfg["models"] = data, models
     for sec, sub in KIND_SECTION.values():
         cfg[sec][sub] = dict(cfg[sec].get(sub) or {})
+    models["pretrained"] = {**pretrained.BUILT_IN, **models["pretrained"]}
     # the library: imported data and models, by name (a config.yaml entry with the same name wins)
     for it in library_items():
         sec, sub = KIND_SECTION[it["kind"]]
         if it["name"] in cfg[sec][sub]:
             continue
-        cfg[sec][sub][it["name"]] = it["ref"] if it["kind"] == "base_pipeline" else _home_path(it["path"], "")
+        cfg[sec][sub][it["name"]] = it["ref"] if it["kind"] in BY_NAME else _home_path(it["path"], "")
     if not models.get("guard") and models["guards"]:              # no guard in config.yaml: the newest imported one
         models["guard"] = list(models["guards"].values())[-1]
     if not models.get("guard"):                                    # else the newest folder in models/decision
@@ -212,6 +217,8 @@ def check(cfg: dict) -> list[dict]:
             add(f"{section}.{sub}", name, v)
     for name, v in (cfg["models"].get("base_pipelines") or {}).items():
         add("models.base_pipelines", name, v, path=False)       # JSL pretrained name, downloaded on first use
+    for name, v in (cfg["models"].get("pretrained") or {}).items():
+        add("models.pretrained", name, v, path=False)
     if cfg["models"].get("guard"):
         add("models", "guard", cfg["models"]["guard"])
     else:

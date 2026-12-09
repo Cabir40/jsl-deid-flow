@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, type ReactNode, useId } from "react";
 import type { Artifact, Config, Job, Progress } from "../api";
 import { STATUS_TEXT } from "../util";
 
@@ -100,4 +100,11 @@ export function Picks({ items, value, onChange, multi }: { items: Artifact[]; va
       ))}
     </div>
   );
+}
+
+/** a text field with suggestions: type any value, or pick one */
+export function ComboIn({ value, options, onChange }: { value: any; options: string[]; onChange: (v: string) => void }) {
+  const id = useId();
+  return <><input className="in" style={{ width: "100%" }} list={id} value={value ?? ""} spellCheck={false} onChange={(e) => onChange(e.target.value)} onFocus={(e) => e.target.select()} />
+    <datalist id={id}>{options.map((o) => <option key={o} value={o} />)}</datalist></>;
 }

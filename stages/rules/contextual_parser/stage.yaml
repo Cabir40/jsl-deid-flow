@@ -1,0 +1,16 @@
+label: Contextual parser
+icon: C
+order: 10
+step: rule_based            # the rule-based job (stages/rules/rule_based/run.py) builds the rule set into its annotator
+rule_type: contextual       # its rule sets: type contextual (models/rule_based/<name>/rules.yaml)
+out: rule_based             # the rule set's box: connect it to Build Pipeline
+uploads: [rule_based]
+inputs: []
+fields:
+  # the rule set is picked from a list (web components/rules RuleSetSelect); its name is the stage's output
+  - {key: output, label: rule set, type: text, default: "", hide: true}
+blurb: >
+  ContextualParser (notebook 1.2): a token regex with prefix / suffix context words within a distance, for one-token
+  entities such as IDs, account or record numbers. A rule set of type contextual (models/rule_based/<name>/rules.yaml)
+  is built into a fitted ContextualParserModel, saved next to its rules and tried on an example note; in the Flow,
+  connect its box to Build Pipeline to add it to a pipeline.

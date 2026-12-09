@@ -1,0 +1,15 @@
+label: Code filter → CoNLL
+title: Code filter
+icon: "⌫"
+order: 20
+out: conll
+inputs:
+  - {key: data, kinds: [preannotation, conll], min: 1, max: 1}
+fields:
+  - {key: dedupe, label: drop repeated note texts, type: select, options: ["yes", "no"], default: "yes",
+     help: "pre-annotations: each text once"}
+  - {key: sample_n, label: "notes (0 = all)", type: int, default: 0, help: "a random sample: a quick look"}
+  - {key: output, label: "save as (data/conll/….conll)", type: text, default: silver_nocodes}
+blurb: >
+  Label audit (vendor/code_filter.py): ID-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC,
+  GUIDs) go back to O. Writes a cleaned CoNLL (gold format) for training, and codes_removed.csv.

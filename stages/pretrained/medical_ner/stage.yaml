@@ -1,0 +1,16 @@
+label: Medical NER
+icon: M
+order: 10
+step: pretrained_ner        # this folder's run.py / build.py: shared with Zero-shot NER and FlashBERT
+out: ner
+inputs: []
+fields:
+  - {key: model, label: Models Hub model, type: combo, default: ner_deid_subentity_docwise,
+     options: [ner_deid_subentity_docwise, ner_deid_generic_docwise, ner_deid_subentity_augmented_docwise, ner_deid_subentity_augmented_v2,
+               ner_deid_subentity_augmented, ner_deid_generic_augmented, ner_deid_subentity_augmented_i2b2, ner_deid_large, ner_deid_enriched, ner_clinical, ner_jsl],
+     help: "MedicalNerModel trained with embeddings_clinical (ner_…), or a BERT one (bert_token_classifier_ner_…); pick one or type its name"}
+  - {key: output, label: name of the model box, type: text, default: medical_ner}
+blurb: >
+  A pretrained clinical NER model of the JSL Models Hub (MedicalNerModel, with its own labels): downloaded on the first run,
+  tried on an example note, and ready as an NER model box. Connect the box to Build Pipeline to merge its chunks with the
+  pipeline's NER chunks. No training.

@@ -9,12 +9,13 @@ import { Params } from "../components/jobs";
 import { InfoPanel } from "../components/info";
 import { DataViewer, VIEWABLE } from "../components/dataview";
 import { RulePicker, RuleSetSelect } from "../components/rules";
-import { UploadButton, UPLOADABLE } from "../components/upload";
+import { GuardNote, otherUploads, StageUploads, UploadButton, UPLOADABLE } from "../components/upload";
 import { NotebookDialog } from "../components/notebook";
 import { ColumnSelect } from "../components/columns";
 import { TrainMapPanel } from "./TrainMapPanel";
-import { Modal, NumIn, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
-import { connectionProblem, defaults, FIELDS, fieldHelp, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown, splitOutputs } from "../stages";
+import { ComboIn, Modal, NumIn, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
+import { DND, Palette } from "./Palette";
+import { connectionProblem, defaults, fieldHelp, isTraining, stageFields, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown, splitOutputs } from "../stages";
 import { fmtDur, fmtTime, uid, usePoll } from "../util";
 
 type Mode = "monitor" | "edit";
@@ -87,7 +88,7 @@ function DataNode({ id }: NodeProps) {
   );
 }
 const nodeTypes = { stage: StageNode, data: DataNode };
-const MINI: Record<string, string> = { notes: "#5aa9f2", preannotation: "#5aa9f2", conll: "#f0884a", pipeline: "#41c9b4", base_pipeline: "#41c9b4", bert: "#41c9b4" };
+const MINI: Record<string, string> = { notes: "#5aa9f2", preannotation: "#5aa9f2", conll: "#f0884a", pipeline: "#41c9b4", base_pipeline: "#41c9b4", bert: "#41c9b4", ner: "#41c9b4", pretrained: "#a78bfa", rule_based: "#e3b341" };
 
 /** every node reachable from `from` along the edges (its outputs, and everything made from them) */
 function downstream(from: string, edges: { source: string; target: string }[]): Set<string> {
@@ -173,7 +174,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
     if (!cfg) return;
     const fill: Record<string, FlowNode> = {}, names: string[] = [];
     for (const d of Object.values(defs)) {
-      const keys = d.type === "stage" ? (FIELDS[d.stage!] || []).map((f) => f.key).filter((k) => k !== "output") : [];
+      const keys = d.type === "stage" ? stageFields(cfg, d.stage!).map((f) => f.key).filter((k) => k !== "output") : [];
       const p_ = d.params || {};
       if (keys.length && keys.every((k) => p_[k] === undefined)) {
         fill[d.id] = { ...d, params: { ...defaults(d.stage!, cfg), ...Object.fromEntries(Object.entries(p_).filter(([, v]) => v !== "" && v != null)) } };
@@ -273,9 +274,11 @@ function FlowEditor({ edit }: { edit: boolean }) {
     setSel(id); setDirty(true);
     toast(`added ${spec.label}: drag from an input's right ● onto it`);
   };
-  const addData = (kind: string, at?: { x: number; y: number }) => {
+  const addData = (kind: string, at?: { x: number; y: number }, item?: { ref: string; source: "config" | "app" }) => {
     const items = (cat || []).filter((a) => a.kind === kind && a.exists !== false);
-    const first = items.find((a) => a.source === "config") || items[0];
+    const first = item || items.find((a) => a.source === "config") || items[0];
+    const there = item && Object.values(defs).find((d) => d.type === "data" && d.kind === kind && d.ref === item.ref && d.source === item.source);
+    if (there) { setSel(there.id); toast(`${item.ref} is already in this flow: connect that box`); return; }
     pushHist();
     const id = uid("d");
     setDefs((d) => ({ ...d, [id]: { id, x: 0, y: 0, type: "data", kind, source: first?.source || "config", ref: first?.ref || "" } }));
@@ -287,15 +290,15 @@ function FlowEditor({ edit }: { edit: boolean }) {
     const raw = e.dataTransfer.getData(DND);
     if (!raw || mode !== "edit") return;
     e.preventDefault();
-    const { type, key } = JSON.parse(raw) as { type: "stage" | "data"; key: string };
+    const { type, key, item } = JSON.parse(raw) as { type: "stage" | "data"; key: string; item?: { ref: string; source: "config" | "app" } };
     const p_ = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
     const at = { x: Math.round(p_.x - 70), y: Math.round(p_.y - 24) };
-    if (type === "stage") addStage(key, at); else addData(key, at);
+    if (type === "stage") addStage(key, at); else addData(key, at, item);
   };
   // inspector buttons: a new input box already connected to the stage, or connect a box that is on the canvas
-  const addInput = (kind: string, stageId: string, role?: string | null) => {
+  const addInput = (kind: string, stageId: string, role?: string | null, item?: { ref: string; source: "config" | "app" }) => {
     const items = (cat || []).filter((a) => a.kind === kind && a.exists !== false);
-    const first = items.find((a) => a.source === "config") || items[0];
+    const first = item || items.find((a) => a.source === "config") || items[0];
     pushHist();
     const id = uid("d"), st = nodes.find((n) => n.id === stageId)?.position || center();
     const k = edges.filter((e) => e.target === stageId).length;
@@ -316,7 +319,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
   // a data box's own label map -> into every training stage it feeds (the stage's map wins on the same label)
   const moveMap = (dataId: string) => {
     const m = defs[dataId]?.label_map || {};
-    const stages = edges.filter((e) => e.source === dataId && ["train_bert", "prediction"].includes(defs[e.target]?.stage || "")).map((e) => e.target);
+    const stages = edges.filter((e) => e.source === dataId && (isTraining(cfg, defs[e.target]?.stage) || defs[e.target]?.stage === "prediction")).map((e) => e.target);
     if (!stages.length || !Object.keys(m).length) return;
     pushHist();
     setDefs((ds) => {
@@ -413,7 +416,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
   const disconnect = (edgeId: string) => { pushHist(); setEdges((es) => es.filter((e) => e.id !== edgeId)); setDirty(true); };
   // CoNLL / pre-annotation into a training stage: the first one is train data, later ones eval (switch it in the inspector)
   const roleFor = (kind: string | undefined, dst: FlowNode) =>
-    dst.stage === "train_bert" && TRAIN_DATA.includes(kind || "")
+    isTraining(cfg, dst.stage) && TRAIN_DATA.includes(kind || "")
       ? (edges.some((e) => e.target === dst.id && TRAIN_DATA.includes(defs[e.source]?.kind || "") && ((e.data as any)?.role || "train") === "train") ? "eval" : "train")
       : undefined;
   // stage -> stage: through the first stage's output (the one it already has, or a new output node)
@@ -657,7 +660,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
             <MiniMap pannable zoomable position="bottom-right" maskColor="rgba(10,13,18,.72)" style={{ width: 190, height: 120 }}
               nodeColor={(n) => (n.type === "stage" ? "#3a475a" : MINI[defs[n.id]?.kind || ""] || "#41c9b4")} />
           </ReactFlow>
-          {mode === "edit" && cfg && <Palette cfg={cfg} addStage={addStage} addData={addData} />}
+          {mode === "edit" && cfg && <Palette cfg={cfg} defs={defs} addStage={addStage} addData={addData} />}
           {runner && <div className="banner">▶ the flow is running · job <span className="link" onClick={() => go(`#/jobs/${runner}`)}>{runner}</span></div>}
           <div className="legend"><span><i style={{ background: "var(--blue)" }} />notes / pre-ann.</span><span><i style={{ background: "var(--orange)" }} />CoNLL</span>
             <span><i style={{ background: "var(--teal)" }} />model / pipeline</span><span><i style={{ background: "#2c3746", borderRadius: "50%" }} />stage</span></div>
@@ -676,37 +679,13 @@ function FlowEditor({ edit }: { edit: boolean }) {
   );
 }
 
-// ---------------------------------------------------------------- palette
-const DND = "application/x-deidflow-item";
-function Palette({ cfg, addStage, addData }: { cfg: Config; addStage: (s: string) => void; addData: (k: string) => void }) {
-  const { toast } = useApp();
-  const drag = (type: "stage" | "data", key: string) => (e: React.DragEvent) => {
-    e.dataTransfer.setData(DND, JSON.stringify({ type, key }));
-    e.dataTransfer.effectAllowed = "copy";
-  };
-  const hint = () => toast("double-click to add it, or drag it onto the canvas");
-  return (
-    <div className="palette">
-      <h6>Add a stage</h6>
-      {Object.entries(cfg.stages).map(([k, s]) => <div key={k} className="pi" draggable onDragStart={drag("stage", k)}
-        onClick={hint} onDoubleClick={() => addStage(k)} title="double-click to add · or drag onto the canvas"><i>{s.icon}</i>{s.label}</div>)}
-      <h6 style={{ marginTop: 12 }}>Add an input</h6>
-      {["notes", "conll", "preannotation", "base_pipeline", "pipeline", "bert", "rule_based"].map((k) => (
-        <div key={k} className="pi d" draggable onDragStart={drag("data", k)} onClick={hint} onDoubleClick={() => addData(k)} title="double-click to add · or drag onto the canvas">
-          <i style={{ color: KIND_COLOR[k], background: KIND_BG[k] }}>{KIND_IC[k][0]}</i>{KIND_LABEL[k]}</div>))}
-      <div className="note" style={{ marginTop: 10 }}>next: {Object.values(cfg.coming).join(" · ")}</div>
-      <div className="tip">double-click to add · or drag onto the canvas · drag a node to move it · drag from a node's right ● onto a stage to connect · ✕ or Delete removes · Ctrl+Z undo · Save keeps it</div>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------- inspector
 interface InspProps {
   name: string; sel: string | null; mode: Mode; defs: Record<string, FlowNode>; edges: Edge[]; derived: Record<string, Derived>; plan: PlanItem[];
   runner: string | null; savedAt: number; dirty: boolean; fx: FlowCtxT; setSel: (s: string | null) => void; setMode: (m: Mode) => void;
   updateDef: (id: string, p: Partial<FlowNode>, tag?: string) => void; setRole: (edgeId: string, role: string) => void; disconnect: (edgeId: string) => void;
   runStage: (id: string) => void; stopJob: (job: string) => void; showYaml: () => void;
-  addInput: (kind: string, stageId: string, role?: string | null) => void; connectInput: (dataId: string, stageId: string, role?: string | null) => void;
+  addInput: (kind: string, stageId: string, role?: string | null, item?: { ref: string; source: "config" | "app" }) => void; connectInput: (dataId: string, stageId: string, role?: string | null) => void;
   moveMap: (dataId: string) => void; reloadFlow: () => void; save: () => void;
 }
 
@@ -723,7 +702,7 @@ function RenameBox({ node, maker, origin, dirty, onDone }: { node: FlowNode; mak
   const { toast, reloadCat } = useApp();
   const [nm, setNm] = useState(node.ref || "");
   useEffect(() => setNm(node.ref || ""), [node.ref]);
-  const blocked = node.kind === "base_pipeline" ? "a JSL pretrained pipeline keeps its name"
+  const blocked = node.kind === "base_pipeline" || node.kind === "pretrained" ? "a pretrained model or pipeline keeps its name"
     : node.kind === "rule_based" ? "rule sets keep their names (Rule-based models page)"
       : node.source !== "app" && origin === "config" ? "an entry of config.yaml: rename it on the Config page" : null;
   const b = { kind: node.kind!, ref: node.ref!, source: node.source || "config", new: nm.trim() };
@@ -878,7 +857,7 @@ function Inspector(p: InspProps) {
     const options = (cat || []).filter((a) => a.kind === n.kind);
     return (
       <aside className="insp">
-        <header><div className="kind" style={{ color: KIND_COLOR[n.kind!] }}>{KIND_LABEL[n.kind!]} · {n.source === "app" ? "app output" : "config.yaml"}</div>
+        <header><div className="kind" style={{ color: KIND_COLOR[n.kind!] }}>{KIND_LABEL[n.kind!]} · {n.kind === "base_pipeline" || n.kind === "pretrained" ? "JSL Models Hub" : n.source === "app" ? "app output" : "imported / config.yaml"}</div>
           <h2>{n.ref || "(pick one)"}</h2><div className="st">{d.state || "—"}{d.detail ? ` · ${d.detail}` : ""}</div></header>
         <div className="insp-top"><SaveEdit p={p} /></div>
         {edit && !made && <div className="sec"><div className="field"><label>which {KIND_LABEL[n.kind!]}</label>
@@ -894,7 +873,7 @@ function Inspector(p: InspProps) {
         {n.ref && <InfoPanel kind={n.kind!} refName={n.ref} source={n.source || "config"} />}
         <div className="sec"><div className="kv">
           <span>path</span><span>{d.path || "—"}</span>
-          <span>made by</span><span>{made ? defs[made]?.name : "config.yaml / on disk"}</span>
+          <span>made by</span><span>{made ? defs[made]?.name : n.kind === "base_pipeline" || n.kind === "pretrained" ? "pretrained (John Snow Labs)" : "config.yaml / on disk"}</span>
           <span>used by</span><span>{outs.map((e) => defs[e.target]?.name || defs[e.target]?.ref).join(", ") || "—"}</span>
         </div></div>
         <div className="sec acts">
@@ -912,7 +891,7 @@ function Inspector(p: InspProps) {
   const st = stageStatus(fx, sel);
   const miss = fx.missing(sel);
   const params = n.params || {};
-  const roleable = n.stage === "train_bert";
+  const roleable = isTraining(cfg, n.stage);
   // the inputs with a "use" line (a random part): training data, and a Prediction's datasets
   const usable = (s: FlowNode) => !!s.ref && (roleable ? TRAIN_DATA.includes(s.kind!) : n.stage === "prediction" && PREDICTION_INPUTS.includes(s.kind!));
   return (
@@ -951,7 +930,8 @@ function Inspector(p: InspProps) {
           const what = i.kinds.map((k) => KIND_LABEL[k]).join(" / ");
           return (
             <div key={i.key} className={need ? "need" : "addrow"}>
-              <div>{i.key}{i.role ? ` (${i.role})` : ""}: {need ? `needs ${i.min === 1 ? "a" : i.min} ${what}` : i.min === 0 && n_ === 0 ? `optional ${what}` : `add another ${what}`}</div>
+              <div className="lblrow"><span>{i.key}{i.role ? ` (${i.role})` : ""}: {need ? `needs ${i.min === 1 ? "a" : i.min} ${what}` : i.min === 0 && n_ === 0 ? `optional ${what}` : `add another ${what}`}</span>
+                <StageUploads key={sel} stage={n.stage!} kinds={i.kinds} onDone={(kind, name) => p.addInput(kind, sel, i.role, { ref: name, source: kind === "rule_based" ? "app" : "config" })} /></div>
               <div className="row" style={{ marginTop: 6, gap: 6 }}>
                 {onCanvas.slice(0, 4).map((d_) => <button key={d_.id} className="btn small" title={ready(d_.id) ? "on disk" : "made by another stage, not made yet"}
                   onClick={() => p.connectInput(d_.id, sel, i.role)}>↳ connect {d_.ref || d_.name}{ready(d_.id) ? "" : " (not made yet)"}</button>)}
@@ -960,13 +940,15 @@ function Inspector(p: InspProps) {
             </div>);
         })}
         {!ins.length && !miss.length && !edit && <div className="note">none</div>}
+        {edit && n.stage === "audit" && !ins.some((e) => defs[e.source]?.kind === "guard") && <div style={{ marginTop: 8 }}><GuardNote /></div>}
+        {edit && otherUploads(spec).length > 0 && <div style={{ marginTop: 8 }}><StageUploads key={sel} stage={n.stage!} kinds={otherUploads(spec)} onDone={() => {}} /></div>}
       </div>
-      {n.stage === "train_bert" && <TrainMapPanel
+      {roleable && <TrainMapPanel noBase={!spec?.inputs.some((i) => i.kinds.includes("bert"))}
         inputs={ins.map((e) => ({ node: defs[e.source], role: (e.data as any)?.role || "train" })).filter((x) => TRAIN_DATA.includes(x.node?.kind || "") && x.node.ref)}
         base={ins.map((e) => defs[e.source]).find((x) => x?.kind === "bert" && x.ref) || null}
         map={params.label_map || {}} edit={true}
         onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
-      {n.stage === "rule_based" && <RuleSetSelect value={String(params.output || "")} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, output: v } }, `${sel}:output`)} />}
+      {spec?.step === "rule_based" && <RuleSetSelect type={spec.rule_type} stage={n.stage!} value={String(params.output || "")} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, output: v } }, `${sel}:output`)} />}
       {n.stage === "build_pipeline" && (params.rules || []).length > 0 && <RulePicker value={params.rules} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, rules: v } }, `${sel}:rules`)} />}
       {n.stage === "prediction" && params.mode === "eval" && <TrainMapPanel mode="eval"
         inputs={ins.map((e) => ({ node: defs[e.source], role: "data" })).filter((x) => (x.node?.kind === "conll" || x.node?.kind === "preannotation") && x.node.ref)}
@@ -977,17 +959,20 @@ function Inspector(p: InspProps) {
         onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
       <div className="sec"><h4>parameters</h4>
         {edit
-          ? (FIELDS[n.stage!] || []).filter((f) => shown(f, params)).map((f) => (
+          ? stageFields(cfg, n.stage!).filter((f) => shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) => (
             <div className="field" key={f.key}><label>{f.label}</label>
               {f.type === "select" ? <Select value={params[f.key]} options={selectOptions(f, params[f.key])} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
                 : f.type === "column" ? <ColumnSelect art={(() => { const s_ = ins.map((e) => defs[e.source]).find((x) => x?.type === "data" && x.ref); return s_ ? { kind: s_.kind!, ref: s_.ref!, source: s_.source || "config" } : null; })()}
                   value={String(params[f.key] || "")} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
+                : f.type === "combo" ? <ComboIn value={params[f.key]} options={f.options || []} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
+                : f.type === "textarea" ? <textarea className="in" rows={8} spellCheck={false} style={{ font: "12px/1.5 var(--mono)", width: "100%" }} placeholder={f.placeholder} value={String(params[f.key] ?? f.def(cfg!))}
+                  onChange={(e) => p.updateDef(sel, { params: { ...params, [f.key]: e.target.value } }, `${sel}:${f.key}`)} />
                 : f.type === "text" ? <TextIn value={params[f.key]} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
-                  : <NumIn value={params[f.key]} float={f.type === "float"} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />}
+                  : <NumIn value={params[f.key] ?? f.def(cfg!)} float={f.type === "float"} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />}
               {fieldHelp(f, params) && <div className="help">{fieldHelp(f, params)}</div>}
             </div>))
-          : <div className="kv">{(FIELDS[n.stage!] || []).filter((f) => shown(f, params)).map((f) =>
-              <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || String(params[f.key])}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
+          : <div className="kv">{stageFields(cfg, n.stage!).filter((f) => shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) =>
+              <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || (f.type === "textarea" ? String(params[f.key]).split("\n").map((x) => x.split(":")[0].trim()).filter(Boolean).join(", ") : String(params[f.key]))}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
         {edit && d.status === "run" && <div className="note">running: changes apply to the next run</div>}
       </div>
       {d.job && (!edit || st === "run") && <JobMini job={d.job} running={st === "run"} progress={edit && st === "run" ? d.progress : undefined} />}   {/* edit mode: while it runs */}

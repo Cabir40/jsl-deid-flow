@@ -9,6 +9,9 @@ With a model (as notebooks 02.3 / 04.3 / 04.5):
 Stages 0-3 (document, splitter, tokenizers) and every rule stage after the merger stay as they are. The ModernBERT stage
 runs vendor/predict_phi.py in Spark's Python workers; torch threads per worker = config threads.spark_python_workers.
 
+NER models (params ner, steps/nermodel.py): yours (models/ner/<name>, Train Spark NER) or pretrained ones of the JSL Models
+Hub (zero-shot models find zs_labels above zs_threshold); their stages go before the NER merger (deid_merged_ner_chunk), which also reads their chunks.
+
 Rule stages (params rules, from server/rules.py): each rule set becomes a fitted RegexMatcherInternal /
 ContextualParser / TextMatcherInternal stage placed before the pipeline's rule merger (deid_merged_ner_rulebased, or
 deid_merged_parse1), whose inputs get its column; so its chunks are merged with the other rule chunks (the longer one
@@ -16,6 +19,7 @@ wins) and then with the NER chunks, as the base's own rule stages. Each rule set
 also saved to models/rule_based/<name>/ (rules.txt | config.json | phrases.csv, and model/), next to its rules.yaml.
 
 params: base {kind: jsl | saved, name, path}, model {name, path} | None, mode, min_conf, output,
+        ner [{name, path | pretrained}], zs_labels [{label, description}], zs_threshold,
         rules [{name, label, type: regex | contextual | phrases, rules | config + options | phrases + case_sensitive}]
 """
 from __future__ import annotations
@@ -113,6 +117,35 @@ else:
     pm = base
 
 
+def add_ner_models(pm, models):
+    """NER models (models/ner/<name>, or pretrained ones by their Models Hub name; steps/nermodel.py) -> their stages right before the NER merger, which reads their
+    chunk column too (last: on the same span the base's NER, or ModernBERT, wins)"""
+    from steps import nermodel as NM
+    stages = list(pm.stages)
+    cols = [out_col(st) for st in stages]
+    mi = next((i for i, c in enumerate(cols) if c == "deid_merged_ner_chunk"), None)
+    if mi is None:
+        raise SystemExit("Error: the pipeline has no NER merger (a stage making deid_merged_ner_chunk): cannot add NER models")
+    new = []
+    for m in models:
+        frag, meta = NM.from_pretrained(spark, m["name"], m["pretrained"], P.get("zs_labels") or [], P.get("zs_threshold", 0.5)) \
+            if m.get("pretrained") else NM.load(m["path"])
+        need = [c for c in meta["reads"] if c not in cols[:mi]]
+        if need:
+            raise SystemExit(f"Error: NER model {m['name']} reads {', '.join(need)}: the pipeline has no such column before its NER merger")
+        fcols = [out_col(st) for st in frag.stages]
+        if set(fcols) & set(cols):
+            raise SystemExit(f"Error: NER model {m['name']}: the pipeline already has its columns (built with it before?)")
+        stages[mi:mi], cols[mi:mi] = list(frag.stages), fcols
+        mi += len(frag.stages)
+        new.append(meta["chunk_col"])
+        print(f"NER model {m['name']} ({meta.get('title') or meta.get('type')}: {', '.join(meta.get('labels') or [])}) -> {meta['chunk_col']}", flush=True)
+    merger = stages[mi].copy().setInputCols(list(stages[mi].getInputCols()) + new)
+    stages[mi] = merger
+    print(f"NER merger reads them too ({', '.join(merger.getInputCols())})", flush=True)
+    return PipelineModel(stages=stages), new
+
+
 def add_rule_stages(pm, rule_sets):
     """each rule set -> a fitted rule stage before the rule merger; the merger also reads its column"""
     from pyspark.ml import Pipeline
@@ -136,7 +169,9 @@ def add_rule_stages(pm, rule_sets):
         dirs.append(rdir)
     k = max(cols.index(c) for c in {"document", tok_in, tok}) + 1    # fit behind the base's own document / token stages
     fitted = Pipeline(stages=stages[:k] + approaches).fit(spark.createDataFrame([[""]]).toDF("text")).stages[k:]
-    for st, rdir in zip(fitted, dirs):                               # to load it in a notebook: <Class>Model.load(path)
+    for st, rdir, rs in zip(fitted, dirs, rule_sets):                # to load it in a notebook: <Class>Model.load(path)
+        if rs.get("model"):                                          # an uploaded model is already there
+            continue
         st.write().overwrite().save(str(rdir / "model"))
         print(f"saved {type(st).__name__} -> {rdir / 'model'}", flush=True)
     merger = stages[mi].copy().setInputCols(list(stages[mi].getInputCols()) + new)
@@ -144,6 +179,9 @@ def add_rule_stages(pm, rule_sets):
     return PipelineModel(stages=stages[:mi] + list(fitted) + [merger] + stages[mi + 1:]), new
 
 
+ner_cols = []
+if P.get("ner"):
+    pm, ner_cols = add_ner_models(pm, P["ner"])
 rule_cols = []
 if P.get("rules"):
     pm, rule_cols = add_rule_stages(pm, P["rules"])
@@ -152,20 +190,20 @@ print(f"saved -> {out}", flush=True)
 
 EXAMPLE = EXAMPLE_NOTE
 t0 = time.time()
-cols = ["ner_chunk", "masked"] + (["ner_deid_modernbert"] if model else []) + rule_cols
+cols = ["ner_chunk", "masked"] + (["ner_deid_modernbert"] if model else []) + ner_cols + rule_cols
 res = pm.transform(spark.createDataFrame([[EXAMPLE]]).toDF("text")).select(*cols).collect()[0]
 chunks = [{"chunk": c.result, "entity": c.metadata.get("entity"), "begin": c.begin, "end": c.end,
            "source": c.metadata.get("ner_source", "")} for c in res.ner_chunk]
 n_bert = len(res.ner_deid_modernbert) if model else 0
 by_rules = {c: [{"chunk": a.result, "entity": a.metadata.get("entity") or a.metadata.get("field"), "begin": a.begin, "end": a.end}
                 for a in res[c]]
-            for c in rule_cols}
+            for c in ner_cols + rule_cols}
 save_json(job / "example.json", {"text": EXAMPLE, "masked": " ".join(m.result for m in res.masked), "chunks": chunks,
                                  "modernbert_chunks": n_bert, "rule_chunks": by_rules})
 print(f"example note ({time.time() - t0:.0f} s): {len(chunks)} chunks" + (f", ModernBERT found {n_bert}" if model else "")
       + "\n" + "\n".join(f"  {c['entity']:14s} {c['chunk']}" for c in chunks), flush=True)
 for c, found in by_rules.items():
-    print(f"rule stage {c}: {len(found)} chunk(s) on the example: " + ", ".join(f"{a['entity']} {a['chunk']}" for a in found), flush=True)
+    print(f"{'NER model' if c in ner_cols else 'rule stage'} {c}: {len(found)} chunk(s) on the example: " + ", ".join(f"{a['entity']} {a['chunk']}" for a in found), flush=True)
 print("\nmasked:", " ".join(m.result for m in res.masked))
 try:                                                     # keep what the app knows about it (info panels)
     from server import datainfo as _DI
@@ -173,5 +211,6 @@ try:                                                     # keep what the app kno
 except Exception as _e:                                   # noqa: BLE001
     print("info:", _e, flush=True)
 print(f"\n[build_pipeline] {len(pm.stages)} stages · {b['name']}" + (f" + ModernBERT {model['name']} ({P.get('mode') or 'replace'})" if model else "")
+      + (f" + NER {', '.join(m['name'] for m in P['ner'])}" if P.get("ner") else "")
       + (f" + rules {', '.join(r['name'] for r in P['rules'])}" if P.get("rules") else "")
       + f" · example {len(chunks)} chunks\n\nDONE", flush=True)

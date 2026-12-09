@@ -1,5 +1,5 @@
 """The notebook of a flow: a Jupyter notebook that runs the flow's stages in flow order with the app's own step code
-(steps/<step>.py, copied into the cells) and the job params the flow starts each stage with (flows.run_stage ->
+(each stage's run.py in stages/, copied into the cells) and the job params the flow starts each stage with (flows.run_stage ->
 stages.build), so it saves the same pipelines, predictions and models. Notebooks are kept in <app home>/notebooks/;
 the notebook job (steps/notebook.py) runs one in the app's Python and writes the cells' output into it.
 
@@ -23,11 +23,12 @@ from deidflow import config as C
 from . import flows as F
 from . import labels as LB
 from . import stages as S
+import stages as REG  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,150}\.ipynb$")
 SUFFIX_RE = re.compile(r"^[A-Za-z0-9_.\-]{0,20}$")
-CODE_DIRS = ("steps", "server", "vendor", "deidflow")
+CODE_DIRS = ("stages", "steps", "server", "vendor", "deidflow")
 
 
 def nb_dir() -> Path:
@@ -73,7 +74,7 @@ def _suffixed(flow: dict, sfx: str) -> dict:
         p = st.setdefault("params", {})
         if p.get("use"):                                  # Train: per-input settings follow renamed inputs
             p["use"] = {renamed.get(k, k): v for k, v in p["use"].items()}
-        if st["stage"] not in S.SPECS or st["stage"] == "rule_based":
+        if st["stage"] not in S.SPECS or S.SPECS[st["stage"]]["step"] == "rule_based":   # rule sets keep their names
             continue
         out = str(p.get("output") or "").strip()
         if not out:
@@ -131,8 +132,9 @@ def stage_job(cfg: dict, flow: dict, nid: str) -> dict:
 # ---------------------------------------------------------------- step code -> cells
 
 def _step_cells(step: str, nid: str, var: str) -> tuple[str, list[str]]:
-    """steps/<step>.py -> (its docstring, code cells): load_job() replaced by nb_job(...), split at its '# ----' sections"""
-    src = (APP_DIR / "steps" / f"{step}.py").read_text()
+    """the step's code (its stage's run.py) -> (its docstring, code cells): load_job() replaced by nb_job(...), split at its
+    '# ----' sections"""
+    src = REG.step_file(step).read_text()
     tree = ast.parse(src)
     doc = ast.get_docstring(tree) or ""
     lines = src.splitlines()
@@ -174,7 +176,7 @@ SETUP = '''# ---- setup: the app's code and its home (models/, data/, config.yam
 import datetime, hashlib, json, os, sys, time
 from pathlib import Path
 
-APP_DIR = Path({app!r})        # the app's code: steps/, server/, vendor/, deidflow/
+APP_DIR = Path({app!r})        # the app's code: stages/, steps/, server/, vendor/, deidflow/
 HOME = Path({home!r})          # the app home (DEIDFLOW_HOME): models/, data/, config.yaml
 CONFIG = Path({config!r})
 NB_NAME = {nb!r}
@@ -256,7 +258,7 @@ def generate(cfg: dict, name: str, suffix: str = "_nb") -> dict:
     cells.append(_md(
         f"# Flow `{name}` as a notebook\n\n"
         f"Made by the DEID Flow app on {time.strftime('%Y-%m-%d %H:%M')} from `flows/{name}.yaml` as saved. It runs the "
-        "flow's stages in flow order with **the app's own step code** (`steps/<step>.py`, copied into the cells below) and "
+        "flow's stages in flow order with **the app's own step code** (each stage's `run.py`, copied into the cells below) and "
         "**the settings the flow starts each stage's job with**, so it saves the same pipelines, predictions and models as "
         "the flow run.\n\n"
         f"| # | stage | step | inputs | outputs |\n|---|---|---|---|---|\n{rows}\n\n{out_note}\n\n"
@@ -269,7 +271,7 @@ def generate(cfg: dict, name: str, suffix: str = "_nb") -> dict:
     for i, s in enumerate(stages, 1):
         doc, code = _step_cells(s["step"], s["node"], _var(s["node"]))
         first = doc.split("\n\n")[0].replace("\n", " ")
-        cells.append(_md(f"## {i} · {s['name']}\n\n`steps/{s['step']}.py` · {s['label']}\n\n"
+        cells.append(_md(f"## {i} · {s['name']}\n\n`{REG.step_file(s['step']).relative_to(APP_DIR)}` · {s['label']}\n\n"
                          f"inputs: {', '.join(s['inputs']) or '—'} · outputs: {', '.join(produced[s['node']]) or '—'}\n\n> {first}"))
         prep = "".join(f"\n# the label-mapped copy of {m['ref']} (the flow makes it when the stage starts)\n"
                        f"LB.mapped_path(C.load(CONFIG), Path({m['src']!r}), {m['map']!r})" for m in s["mapped"])

@@ -29,7 +29,8 @@ model = Pipeline(stages=[DocumentAssembler().setInputCol("text").setOutputCol("d
                          Tokenizer().setInputCols(["document"]).setOutputCol("token"), annotator]) \
     .fit(spark.createDataFrame([[""]]).toDF("text"))
 fitted = model.stages[-1]
-fitted.write().overwrite().save(str(rdir / "model"))
+if not rs.get("model"):                                      # an uploaded model is already there
+    fitted.write().overwrite().save(str(rdir / "model"))
 print(f"saved {type(fitted).__name__} -> {rdir / 'model'} ({time.time() - t0:.0f} s)", flush=True)
 
 row = model.transform(spark.createDataFrame([[text]]).toDF("text")).select("entities").collect()[0]

@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from "react";
-import { api, uploadFile, type Artifact, type Settings } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, uploadFile, type Artifact, type Job, type Settings } from "../api";
 import { InfoPanel } from "../components/info";
 import { DataViewer, VIEWABLE } from "../components/dataview";
 import { UploadButton, UPLOADABLE } from "../components/upload";
@@ -8,7 +8,8 @@ import { Modal, Select, TextIn, useApp } from "../components/ui";
 import { KIND_COLOR, KIND_LABEL } from "../stages";
 import { uid, usePoll } from "../util";
 
-const KIND_ORDER = ["notes", "conll", "preannotation", "bert", "pipeline", "guard", "base_pipeline"];
+const KIND_ORDER = ["notes", "conll", "preannotation", "bert", "pipeline", "guard", "base_pipeline", "pretrained", "ner", "rule_based"];
+const BY_NAME = ["base_pipeline", "pretrained"];        // JSL Models Hub names, nothing to upload
 type Src = "upload" | "url" | "s3" | "hf" | "path";
 const SRC_LABEL: Record<Src, string> = { upload: "Upload", url: "URL", s3: "S3", hf: "Hugging Face", path: "Path on this machine" };
 
@@ -47,7 +48,7 @@ function AddPanel({ settings, onDone }: { settings: Settings | null; onDone: () 
   const submit = async () => {
     try {
       let source: any;
-      if (kind === "base_pipeline") source = { type: "jsl", ref: jsl.trim() };
+      if (BY_NAME.includes(kind)) source = { type: "jsl", ref: jsl.trim() };
       else if (src === "upload") {
         if (!files.length) throw new Error("choose files or a folder first");
         const token = uid("up").replace("_", "");
@@ -85,13 +86,14 @@ function AddPanel({ settings, onDone }: { settings: Settings | null; onDone: () 
           <div className="field"><label>expected</label><div className="note" style={{ paddingTop: 6 }}>{
             { notes: "CSV or parquet with a text column", conll: ".conll file (gold format, or token + label)", preannotation: "parquet file / folder with ner_chunk and masked columns",
               bert: "folder: config.json, tokenizer files, model.safetensors", pipeline: "saved Spark PipelineModel folder (metadata/ + stages/)",
-              guard: "folder: questions.json, code/inference.py, encoder/, tokenizer/, model.safetensors", base_pipeline: "a JSL pretrained pipeline name" }[kind]}
-            {kind !== "base_pipeline" && " · zip / tar.gz archives unpack by themselves"}</div></div>
+              guard: "folder: questions.json, code/inference.py, encoder/, tokenizer/, model.safetensors", base_pipeline: "a JSL pretrained pipeline name", ner: "zip of a saved MedicalNerModel folder", rule_based: "rules.yaml, a ContextualParser .json, regex~LABEL / phrase#LABEL lines, or a saved rule model",
+              pretrained: "an NER model name: zeroshot_ner…, zeroshot_multitask…, ner_…, bert_token_classifier_ner…" }[kind]}
+            {!BY_NAME.includes(kind) && " · zip / tar.gz archives unpack by themselves"}</div></div>
         </div>
 
-        {kind === "base_pipeline" ? (
-          <div className="field mt"><label>JSL pretrained pipeline name (downloaded with the licence on first use)</label>
-            <TextIn value={jsl} onChange={(v) => { setJsl(v); suggest(v.replace(/^clinical_deidentification_/, "")); }} placeholder="clinical_deidentification_docwise_benchmark_optimized_v2" /></div>
+        {BY_NAME.includes(kind) ? (
+          <div className="field mt"><label>JSL Models Hub name (downloaded with the licence on first use)</label>
+            <TextIn value={jsl} onChange={(v) => { setJsl(v); suggest(v.replace(/^clinical_deidentification_/, "")); }} placeholder={kind === "pretrained" ? "zeroshot_ner_deid_subentity_merged_large" : "clinical_deidentification_docwise_benchmark_optimized_v2"} /></div>
         ) : (<>
           <div className="seg mt">{(Object.keys(SRC_LABEL) as Src[]).map((s) => <a key={s} className={src === s ? "on" : ""} onClick={() => setSrc(s)}>{SRC_LABEL[s]}</a>)}</div>
           <div className="mt">
@@ -128,7 +130,7 @@ function AddPanel({ settings, onDone }: { settings: Settings | null; onDone: () 
         </>)}
 
         <div className="row mt">
-          <button className="btn primary" disabled={!!busy || !name.trim()} onClick={submit}>{kind === "base_pipeline" ? "Add" : "▶ Import"}</button>
+          <button className="btn primary" disabled={!!busy || !name.trim()} onClick={submit}>{BY_NAME.includes(kind) ? "Add" : "▶ Import"}</button>
           {busy && <span className="mono y">{busy}</span>}
           <span className="spacer" />
           <span className="link mono" onClick={() => go("#/config")}>credentials →</span>
@@ -169,7 +171,7 @@ export function LibraryPage() {
   const [modal, setModal] = useState<any>(null);
   const reload = () => { reloadLib(); reloadCat(); };
   const libItem = (a: Artifact) => lib?.items.find((i) => i.kind === a.kind && i.name === a.ref);
-  const groups = useMemo(() => [...KIND_ORDER, "rule_based"].map((k) => [k, (cat || []).filter((a) => a.kind === k)] as [string, Artifact[]]), [cat]);   // rule sets: listed, not imported
+  const groups = useMemo(() => KIND_ORDER.map((k) => [k, (cat || []).filter((a) => a.kind === k)] as [string, Artifact[]]), [cat]);   // rule sets: listed, not imported
 
   const remove = (a: Artifact) => {
     const it = libItem(a);
@@ -198,7 +200,7 @@ export function LibraryPage() {
       </Modal>)).catch((e) => toast(e.message, "err"));
   };
 
-  const empty = (cat || []).filter((a) => a.origin !== "app" && a.kind !== "base_pipeline").length === 0;
+  const empty = (cat || []).filter((a) => a.origin !== "app" && !BY_NAME.includes(a.kind)).length === 0;
   return (
     <div className="scroll">
       <div className="head"><h1>Data &amp; models</h1><span className="sub">app home {lib?.home || cfg?.home} · the library + config.yaml entries + what the app made</span></div>
@@ -237,14 +239,21 @@ export function LibraryPage() {
 
 // ---------------------------------------------------------------- credentials (Config page)
 export function Credentials() {
-  const { toast, reloadCat } = useApp();
+  const { toast, reloadCat, reloadCfg, reloadJobs, go } = useApp();
   const [s, reload] = usePoll(api.settings, 0);
+  const [upd, setUpd] = useState<Job | null>(null);
+  useEffect(() => {                                        // an update started here: follow its job
+    if (!upd || upd.status !== "running") return;
+    const t = setTimeout(() => api.job(upd.name, 5).then((j) => { setUpd(j); if (j.status !== "running") { reload(); reloadCfg(); toast(j.status === "done" ? j.result || "libraries updated" : `update: ${j.error || j.status}`, j.status === "done" ? "ok" : "err"); } })
+      .catch(() => setUpd({ ...upd })), 2000);
+    return () => clearTimeout(t);
+  }, [upd]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [aws, setAws] = useState({ access_key_id: "", secret_access_key: "", session_token: "", region: "" });
   const [hf, setHf] = useState("");
   const licIn = useRef<HTMLInputElement>(null);
   if (!s) return <div className="card"><div className="empty">loading…</div></div>;
   const lic = s.license;
-  const upLicense = (f?: File) => f && f.text().then((t) => api.putLicense(JSON.parse(t))).then(() => { toast("licence saved on this machine", "ok"); reload(); reloadCat(); })
+  const upLicense = (f?: File) => f && f.text().then((t) => api.putLicense(JSON.parse(t))).then(() => { toast("licence saved on this machine", "ok"); reload(); reloadCat(); reloadCfg(); })
     .catch((e) => toast(e instanceof SyntaxError ? "not a JSON file" : e.message, "err"));
   return (
     <div className="card">
@@ -258,6 +267,14 @@ export function Credentials() {
             <input ref={licIn} type="file" accept=".json,application/json" hidden onChange={(e) => upLicense(e.target.files?.[0])} />
             <button className="btn mt" onClick={() => licIn.current?.click()}>{lic.present ? "Replace" : "Upload"} licence JSON…</button></>
             : <div className="note mt">config.yaml sets this path: replace the file there, or remove the license line to keep it in secrets/</div>}
+          {lic.present && lic.libs && <div style={{ marginTop: 12 }}>
+            <div className={`mono ${lic.libs.ok ? "g" : "y"}`}>{lic.libs.ok ? "✓" : "⚠"} installed libraries: {lic.libs.installed ? `${lic.libs.installed[0]} (public ${lic.libs.installed[1]})` : "none"}</div>
+            {!lic.libs.ok && <div className="note">the licence only opens version {lic.libs.licence?.[0]}: Spark jobs fail until the libraries are updated</div>}
+            {upd?.status === "running" ? <div className="mono mt">{upd.progress?.text || "starting…"} <span className="link" onClick={() => go(`#/jobs/${upd.name}`)}>log →</span></div>
+              : <button className={`btn mt ${lic.libs.ok ? "" : "primary"}`} title="installs the licence's Spark NLP versions on the data volume (once: they stay after a restart or a Docker rebuild), and checks them with a Spark start"
+                onClick={() => api.updateLibs().then((j) => { setUpd(j); reloadJobs(); }).catch((e) => toast(e.message, "err"))}>{lic.libs.ok ? "Reinstall libraries" : `Update libraries to ${lic.libs.licence?.[0]}`}</button>}
+            {upd && upd.status !== "running" && upd.status !== "done" && <div className="errbox">{upd.error || upd.status} <span className="link" onClick={() => go(`#/jobs/${upd.name}`)}>log →</span></div>}
+          </div>}
         </div>
         <div>
           <h4 className="note" style={{ margin: "0 0 6px" }}>AWS (S3 imports)</h4>

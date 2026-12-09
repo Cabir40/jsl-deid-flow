@@ -13,3 +13,5 @@ safetensors
 # running a flow's notebook in the app (Notebook job)
 nbclient
 ipykernel
+# the evaluation report as Excel
+openpyxl

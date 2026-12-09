@@ -63,6 +63,7 @@ const ENTRIES: { path: string[]; title: string; value: string; paths: boolean }[
   { path: ["models", "pipelines"], title: "saved pipelines", value: "path", paths: true },
   { path: ["models", "bert"], title: "ModernBERT models", value: "path", paths: true },
   { path: ["models", "base_pipelines"], title: "JSL pretrained pipelines", value: "JSL model name", paths: false },
+  { path: ["models", "pretrained"], title: "pretrained NER models", value: "JSL Models Hub name", paths: false },
 ];
 const PARAMS = ["spark", "params"];
 const NAME = /^[A-Za-z0-9_.-]{1,80}$/;

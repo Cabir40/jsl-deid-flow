@@ -1,0 +1,24 @@
+label: Prediction
+icon: "▶"
+order: 20
+out: preannotation
+inputs:
+  - {key: data, kinds: [notes, conll, preannotation], min: 1, max: 99}
+  # several pipelines: each one runs over each dataset (an output per pipeline and dataset), compared in the report
+  - {key: pipeline, kinds: [pipeline, base_pipeline], min: 1, max: 9}
+fields:
+  - {key: mode, label: mode, type: select, options: [predict, eval], default: predict,
+     option_labels: {predict: prediction only, eval: prediction + evaluation}}
+  - {key: n_sample, label: "N sample, every dataset (0 = all)", type: int, default: 0}
+  - {key: split, label: split, type: select, options: [all, test_train], option_labels: {all: all, test_train: test - train},
+     default: all}
+  - {key: test_size, label: test size, type: float, default: 0.25, default_from: data.split.test_size,
+     show_if: {split: [test_train, test, train]},
+     help: "share of the notes in the test part; train = the rest (0.25 → 25% test, 75% train)"}
+  - {key: repartition, label: "partitions (0 = auto)", type: int, default: 0}
+  - {key: output, label: "save as (data/preannotation/…)", type: text, default: pred_new}
+blurb: >
+  A pipeline labels notes, a CoNLL (its text rebuilt from the tokens) or a pre-annotation, batch by batch. Every
+  finished batch is saved at once; the same output name continues at the first missing batch. Mode prediction +
+  evaluation also scores the predictions against a CoNLL's or pre-annotation's labels: found, recall, precision, F1
+  and leaked chunks per label, with every miss and false positive in its text. The label map is in the flow.

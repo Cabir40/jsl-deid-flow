@@ -1,0 +1,16 @@
+label: FlashBERT
+icon: F
+order: 30
+step: pretrained_ner
+out: ner
+inputs: []
+fields:
+  - {key: model, label: Models Hub model, type: combo, default: flashbert_token_classifier_ner_deid_subentity_v4,
+     options: [flashbert_token_classifier_ner_deid_subentity_v4, flashbert_token_classifier_ner_deid_subentity_v3,
+               flashbert_token_classifier_ner_deid_subentity_v2, flashbert_token_classifier_ner_deid_subentity_v1],
+     help: "v2 - v4 find 26 PHI types; v1 finds 22 (no ACCOUNT, SSN, URL, VIN)"}
+  - {key: output, label: name of the model box, type: text, default: flashbert}
+blurb: >
+  A pretrained PHI NER model of the JSL Models Hub (MedicalFlashBertForTokenClassifier, notebook 1.10; Spark NLP for Healthcare
+  7.0.2 or newer): it reads the whole note and writes the PHI chunks in one stage. Tried on an example note and ready as an NER
+  model box; connect it to Build Pipeline.

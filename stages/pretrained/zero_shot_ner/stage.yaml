@@ -1,0 +1,27 @@
+label: Zero-shot NER
+icon: Z
+order: 20
+step: pretrained_ner
+out: ner
+inputs: []
+fields:
+  - {key: model, label: Models Hub model, type: combo, default: zeroshot_ner_deid_subentity_merged_medium,
+     options: [zeroshot_ner_deid_subentity_merged_medium, zeroshot_ner_deid_subentity_merged_large, zeroshot_ner_deid_subentity_docwise_medium,
+               zeroshot_ner_deid_subentity_docwise_large, zeroshot_ner_deid_generic_docwise_medium, zeroshot_ner_deid_generic_docwise_large,
+               zeroshot_ner_clinical_medium, zeroshot_ner_clinical_large, zeroshot_ner_generic_medium, zeroshot_ner_generic_large,
+               zeroshot_multitask_base, zeroshot_multitask_generic, zeroshot_multitask_deid_cda, zeroshot_multitask_deid_cda_large],
+     help: "zeroshot_ner…: finds the labels by their names · zeroshot_multitask…: also reads the descriptions; use it in one pipeline per Prediction job"}
+  - key: zs_labels
+    label: "labels to find (one per line, LABEL: description)"
+    type: textarea
+    default: |-
+      NAME: a person's name (patient, doctor, staff, relative)
+      DATE: a date or part of a date
+      HOSPITAL: a hospital, clinic, department or lab name
+      IDNUM: an ID, medical record or account number
+      PHONE: a phone, fax or pager number
+  - {key: zs_threshold, label: min confidence, type: float, default: 0.5, help: "0 - 1; chunks below it are dropped"}
+  - {key: output, label: name of the model box, type: text, default: zero_shot_ner}
+blurb: >
+  A pretrained zero-shot model of the JSL Models Hub with the labels you list, without training: tried on an example note and
+  ready as an NER model box. Connect the box to Build Pipeline; several boxes can have different models, labels and thresholds.

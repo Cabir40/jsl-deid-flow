@@ -47,7 +47,26 @@ def load(name: str) -> dict:
     f = yaml.safe_load(p.read_text()) or {}
     nodes, edges = f.get("nodes") or [], f.get("edges") or []
     _move_data_maps(nodes, edges)
+    _rule_stage_types(nodes)
     return {"name": name, "nodes": nodes, "edges": edges, "saved": p.stat().st_mtime}
+
+
+def _rule_stage_types(nodes: list) -> None:
+    """a Rule-based model box of an older flow opens as the stage of its rule set's type (Contextual parser, Regex
+    matcher or Text matcher: stage.yaml rule_type); one whose rule set is not found stays as it was (it still runs)"""
+    olds = [n for n in nodes if n.get("type") == "stage" and n.get("stage") == "rule_based"]
+    if not olds:
+        return
+    import stages as REG
+    from . import rules as RU
+    types = {r["name"]: r["type"] for r in RU.listing() if not r.get("error")}
+    by_type = {s["rule_type"]: k for k, s in REG.specs().items() if s.get("rule_type") and not s["hidden"]}
+    for n in olds:
+        k = by_type.get(types.get(str((n.get("params") or {}).get("output") or "")))
+        if k:
+            if str(n.get("name") or "") in ("", "rule_based", "Rule-based model"):
+                n["name"] = REG.spec(k)["label"]
+            n["stage"] = k
 
 
 def _move_data_maps(nodes: list, edges: list) -> None:
@@ -59,7 +78,7 @@ def _move_data_maps(nodes: list, edges: list) -> None:
             continue
         for e in edges:
             st = by_id.get(e.get("to"))
-            if e.get("from") == n.get("id") and st and st.get("stage") in ("train_bert", "prediction"):
+            if e.get("from") == n.get("id") and st and st.get("stage") in ("train_bert", "train_spark_ner", "prediction"):
                 params = st.setdefault("params", {}) or {}
                 st["params"] = params
                 params["label_map"] = {**m, **(params.get("label_map") or {})}

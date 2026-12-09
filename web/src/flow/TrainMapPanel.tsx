@@ -22,9 +22,10 @@ const NAME_RE = /^[A-Za-z0-9_.-]{1,60}$/;
  *  train: a data label mapped -> renamed in the training data; a model label mapped -> the model's output renamed / merged
  *  (mean of the merged rows) / dropped (O). eval: the map renames labels on both sides (ground truth and predictions)
  *  before scoring; O = not scored. Both into one custom name works too. Applied when the stage runs, on copies. */
-export function TrainMapPanel({ inputs, base, bases, map, edit, onMap, mode = "train", ignore = [] }: {
+export function TrainMapPanel({ inputs, base, bases, map, edit, onMap, mode = "train", ignore = [], noBase }: {
   inputs: { node: FlowNode; role: string }[]; base: FlowNode | null; map: Record<string, string>; edit: boolean;
   onMap: (m: Record<string, string>) => void; mode?: "train" | "eval"; ignore?: string[];
+  noBase?: boolean;                                       // a stage without a base model (Train Spark NER): labels as in the data
   bases?: FlowNode[];                                     // eval with several pipelines: their labels together
 }) {
   const ev = mode === "eval";
@@ -105,7 +106,7 @@ export function TrainMapPanel({ inputs, base, bases, map, edit, onMap, mode = "t
   return (
     <div className="sec">
       <h4>label mapping <span className="a" style={{ cursor: "default", color: "var(--dim)" }}>{ev ? "applied before scoring" : "applied when training starts"}</span></h4>
-      {!base?.ref && <div className="note y" style={{ marginBottom: 6 }}>connect the {ev ? "pipeline" : "base ModernBERT model"} to see its labels</div>}
+      {!base?.ref && !noBase && <div className="note y" style={{ marginBottom: 6 }}>connect the {ev ? "pipeline" : "base ModernBERT model"} to see its labels</div>}
       {missing.length > 0 && <div className="note y" style={{ marginBottom: 6 }}>labels of {missing.join(", ")} appear once the file exists</div>}
       {ev && ml?.note && <div className="note" style={{ marginBottom: 6 }}>{ml.note}</div>}
       <div className="mono dim" style={{ fontSize: 11, marginBottom: 4 }}>

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { api, uploadFile } from "../api";
+import { api, uploadFile, type StageSpec } from "../api";
 import { KIND_LABEL } from "../stages";
 import { uid } from "../util";
 import { useApp } from "./ui";
@@ -12,6 +12,8 @@ export const UPLOADABLE: Record<string, { accept: string; what: string }> = {
   preannotation: { accept: ".parquet,.zip,.tar,.gz,.tgz", what: "parquet file, or a zip of a parquet folder" },
   bert: { accept: ".zip,.tar,.gz,.tgz,.json,.safetensors,.bin,.txt,.model", what: "zip / tar.gz of the model folder, or its files" },
   pipeline: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of the pipeline folder" },
+  ner: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of a saved MedicalNerModel (or MedicalBertForTokenClassifier) folder, or of a models/ner folder" },
+  rule_based: { accept: ".zip,.tar,.gz,.tgz,.yaml,.yml,.json,.txt,.csv", what: "a rule set: rules.yaml, a ContextualParser .json, a .txt / .csv with regex~LABEL or phrase#LABEL lines, or a zip of these or of a saved rule model" },
   guard: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of the guard model folder" },
 };
 
@@ -21,7 +23,7 @@ const cleanName = (s: string) => s.replace(ARCHIVE, "").replace(/[^A-Za-z0-9_.-]
 
 /** ⬆ Upload: pick files, send them (streamed to disk), import them into models/ or data/ as `name`; onDone(name)
  *  once the import job is done (it is then in the catalog as config:<kind>:<name>) */
-export function UploadButton({ kind, onDone, small = false, label }: { kind: string; onDone?: (name: string) => void; small?: boolean; label?: string }) {
+export function UploadButton({ kind, onDone, small = false, label, ruleType }: { kind: string; onDone?: (name: string) => void; small?: boolean; label?: string; ruleType?: string }) {
   const { toast, reloadJobs, reloadCat } = useApp();
   const inp = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -37,25 +39,28 @@ export function UploadButton({ kind, onDone, small = false, label }: { kind: str
     const total = files.reduce((a, f) => a + f.size, 0);
     try {
       const token = uid("up").replace("_", "");
-      let sent = 0;
+      let sent = 0, warn = "", made = name;
       for (const [i, f] of files.entries()) {
         await uploadFile(token, f.name, f, (n) => setBusy(`uploading ${files.length > 1 ? `${i + 1}/${files.length} · ` : ""}${fmtBytes(sent + n)} / ${fmtBytes(total)}`),
           () => setBusy(`sent ${fmtBytes(sent + f.size)} · waiting for the server to confirm…`));
         sent += f.size;
       }
       setBusy("importing…");
-      const job = await api.libImport({ kind, name, source: { type: "upload", token } });
+      const job = await api.libImport({ kind, name, source: { type: "upload", token }, rule_type: ruleType });
       reloadJobs();
       for (let t = 0; t < 3600; t++) {                     // the import job: unpack, find the file / model, register
         await new Promise((r) => setTimeout(r, 2000));
         const j = await api.job(job.name, 5);
         if (j.status === "running") { setBusy(`importing… ${j.progress?.text || ""}`); continue; }
         if (j.status !== "done") throw new Error(`import ${name}: ${j.error || j.status} (see job ${job.name})`);
+        // a rule list with several labels becomes one set per label (<name>_<LABEL>): pick the first
+        if (kind === "rule_based") made = j.result?.split(" -> ")[1]?.split(" in ")[0].split(", ")[0] || name;
+        if (j.result?.includes("⚠")) warn = j.result.split("⚠")[1].trim();
         break;
       }
       reloadCat();
-      toast(`${KIND_LABEL[kind]} ${name} is ready`, "ok");
-      onDone?.(name);
+      toast(warn ? `${name} is imported, but ${warn} (Data & models)` : `${KIND_LABEL[kind]} ${name} is ready`, warn ? "err" : "ok");
+      onDone?.(made);
     } catch (e: any) {
       toast(e.message, "err");
     } finally {
@@ -69,4 +74,23 @@ export function UploadButton({ kind, onDone, small = false, label }: { kind: str
         onClick={() => inp.current?.click()}>{busy || label || `⬆ Upload ${KIND_LABEL[kind]}`}</button>
     </>
   );
+}
+
+/** some of a stage's upload buttons (stage.yaml uploads): those of `kinds`, e.g. at the upper right of the list they fill */
+export function StageUploads({ stage, kinds, onDone }: { stage: string; kinds: string[]; onDone: (kind: string, name: string) => void }) {
+  const { cfg } = useApp();
+  const spec = cfg?.stages[stage], ks = (spec?.uploads || []).filter((k) => kinds.includes(k));
+  if (!ks.length) return null;
+  return <span className="uploads">{ks.map((k) => <UploadButton key={k} kind={k} small ruleType={spec?.rule_type} onDone={(n) => onDone(k, n)} />)}</span>;
+}
+
+/** the uploads that fill none of the stage's input lists (a guard model, a trained NER model); rule sets have their own list */
+export const otherUploads = (spec?: StageSpec) => (spec?.uploads || []).filter((k) => !spec!.inputs.some((i) => i.kinds.includes(k)) && spec!.step !== "rule_based");
+
+/** which guard model the PHI leak check uses */
+export function GuardNote() {
+  const { cat } = useApp();
+  const used = (cat || []).find((a) => a.kind === "guard" && a.exists !== false && a.detail.includes("in use"));
+  return <div className={used ? "note" : "need"} style={{ margin: "0 0 10px" }}>{used ? `without a guard picked here: ${used.ref}`
+    : "no guard model yet: make one with DecisionModel (Pretrained models), or upload a zip of its folder (questions.json, code/, encoder/, tokenizer/, model.safetensors)"}</div>;
 }

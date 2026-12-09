@@ -74,7 +74,7 @@ def _flows_using(kind: str, ref: str, source: str) -> list[dict]:
 def rename(cfg: dict, kind: str, ref: str, source: str, new: str, dry: bool = False) -> dict:
     new, source = str(new or "").strip(), source or "config"
     if kind not in RENAMABLE:
-        raise ValueError({"base_pipeline": "a JSL pretrained pipeline keeps its name",
+        raise ValueError({"base_pipeline": "a JSL pretrained pipeline keeps its name", "pretrained": "a pretrained model keeps its name",
                           "rule_based": "rule sets keep their names"}.get(kind, f"a {kind} cannot be renamed"))
     if not LB.NAME_RE.match(new):
         raise ValueError("new name: letters, digits, _ . - only (up to 80)")

@@ -1,0 +1,15 @@
+label: Merge CoNLLs
+icon: "⊕"
+order: 30
+out: conll
+inputs:
+  # pre-annotations too: each one becomes a CoNLL first, as the Code filter stage makes it (clinical codes set to O)
+  - {key: data, kinds: [conll, preannotation], min: 2, max: 99}
+fields:
+  - {key: dedupe, label: drop repeated notes, type: select, options: ["yes", "no"], default: "yes",
+     help: "a note whose words are the same as an earlier one's is kept once (the first input wins)"}
+  - {key: output, label: "save as (data/conll/….conll)", type: text, default: merged}
+blurb: >
+  Several CoNLLs (and pre-annotations, made a CoNLL first as the Code filter stage does) → one CoNLL, note after note in
+  the order of the inputs, e.g. gold + silver for one training set. A file without -DOCSTART- notes counts as one note.
+  Repeated notes (the same words) can be dropped; the labels are kept as they are (map them in the training stage).

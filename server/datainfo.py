@@ -30,8 +30,8 @@ def _human(n: float) -> str:
 
 
 def info(cfg: dict, kind: str, path: str | Path | None, ref: str = "") -> dict:
-    if kind == "base_pipeline":
-        return _base_pipeline(cfg, ref, str(path or ""))
+    if kind in C.BY_NAME:
+        return {**_base_pipeline(cfg, ref, str(path or "").split(" · ")[0]), "kind": kind}
     p = Path(str(path))
     if not p.exists():
         return {"kind": kind, "path": str(p), "missing": True, "facts": [["state", "not on disk (yet)"]], "table": None}
@@ -42,13 +42,22 @@ def info(cfg: dict, kind: str, path: str | Path | None, ref: str = "") -> dict:
         if c.get("v") == VERSION and c.get("sig") == sig:
             return c
     fn = {"notes": _notes, "conll": _conll, "preannotation": _preannotation, "bert": _bert, "pipeline": _pipeline,
-          "guard": _guard, "rule_based": _rule_based}.get(kind)
+          "guard": _guard, "rule_based": _rule_based, "ner": _ner}.get(kind)
     out = fn(p) if fn else {"facts": [], "table": None}
     out = {"v": VERSION, "sig": sig, "kind": kind, "path": str(p), "size": sig[0], "computed": time.time(), **out}
     out["facts"] = [["size", _human(sig[0])]] + out["facts"]
     CACHE.mkdir(parents=True, exist_ok=True)
     k.write_text(json.dumps(out, default=str))
     return out
+
+
+def _ner(p: Path) -> dict:
+    """an NER model of models/ner/<name>/ (Train Spark NER): its meta.json"""
+    m = json.loads((p / "meta.json").read_text()) if (p / "meta.json").exists() else {}
+    facts = [["type", m.get("title") or m.get("type") or "?"], ["labels", ", ".join(m.get("labels") or []) or "?"],
+             ["reads", ", ".join(m.get("reads") or [])], ["chunk column", m.get("chunk_col") or "?"]]
+    facts += [[k, str(v)] for k, v in (m.get("facts") or {}).items()]
+    return {"facts": facts, "table": None}
 
 
 def _notes(p: Path) -> dict:
@@ -154,6 +163,9 @@ def _pipeline(p: Path) -> dict:
 
 def _guard(p: Path) -> dict:
     facts = []
+    if (p / "meta.json").exists():                       # a Models Hub guard (DecisionModel stage)
+        m = json.loads((p / "meta.json").read_text())
+        return {"facts": [["Models Hub", m.get("hub")], ["question", m.get("mode") or "leak"]], "table": None}
     q = p / "questions.json"
     if q.exists():
         qs = json.loads(q.read_text())

@@ -74,6 +74,8 @@ def start_spark(cfg: dict):
     if not keys.get("SECRET") or not keys.get("SPARK_NLP_LICENSE"):
         raise SystemExit(f"the licence file {cfg['license']} has no values yet: paste your licence's values into it, "
                          "or upload the licence JSON on the Config page")
+    from deidflow import jsllibs
+    jsllibs.activate(cfg)                                     # the libraries of the licence's version (Config: Update libraries)
     os.environ.update({k: str(v) for k, v in keys.items() if v})
     os.environ.setdefault("PYSPARK_PYTHON", sys.executable)   # Spark's Python workers (ModernBERT stages) use this env
     os.environ["OMP_NUM_THREADS"] = str(C.threads(cfg, "spark_python_workers") or 1)   # torch threads per Spark Python worker
@@ -137,6 +139,13 @@ def rule_approach(cfg: dict, rs: dict, col: str, doc_col: str, tok_in: str, tok:
     from sparknlp_jsl.annotator import ContextualParserApproach, RegexMatcherInternal, TextMatcherInternal
     rdir = C.place(cfg, "rule_based", rs["name"])
     rdir.mkdir(parents=True, exist_ok=True)
+    if rs.get("model"):                                      # an uploaded fitted model: used as it is (never saved over)
+        import sparknlp_jsl.annotator as A
+        from server.rules import spark_class
+        cls = spark_class(Path(rs["model"]))
+        a = getattr(A, cls).load(rs["model"]).setInputCols([doc_col] if rs["type"] == "regex" else [tok_in, tok]).setOutputCol(col)
+        print(f"rule set {rs['name']}: uploaded {cls} -> {col}", flush=True)
+        return a, rdir
     if rs["type"] == "regex":
         f = rdir / "rules.txt"
         f.write_text("".join(f"{rx}~{rs['label']}\n" for rx in rs["rules"].values()))

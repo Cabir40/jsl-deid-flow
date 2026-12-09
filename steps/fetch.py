@@ -1,7 +1,7 @@
 """Import job: bring a data file or model into the app home (models/... or data/..., config.LAYOUT) and register it
 in library.yaml.
 
-params: kind, name, source {type: upload | url | s3 | hf | path, ...}, relink_bert (pipelines: library / config name
+params: rule_type (rule sets: only this type), kind, name, source {type: upload | url | s3 | hf | path, ...}, relink_bert (pipelines: library / config name
         of the ModernBERT model their ModernBERT stage should use)
 
   upload  files already sent to cache/uploads/<token>/ by the browser
@@ -142,6 +142,14 @@ try:
         raise ValueError(f"unknown source type {t}")
 
     L.extract_all(tmp)
+    if kind == "rule_based":                               # rule sets live in models/rule_based, not in the library list
+        from server import rules as RU
+        made = RU.from_files(tmp, name, P.get("rule_type"))
+        shutil.rmtree(tmp, ignore_errors=True)
+        print(f"[fetch] rule_based '{name}' -> {', '.join(made)} in {RU.rules_dir()}\n\nDONE", flush=True)
+        sys.exit(0)
+    if kind == "ner":
+        L.wrap_ner(tmp, name)
     root = L.find_root(kind, tmp)
     if dest.exists():
         shutil.rmtree(dest)

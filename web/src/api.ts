@@ -23,15 +23,22 @@ export interface Job {
 }
 export interface Artifact { id: string; kind: string; ref: string; source: "config" | "app"; origin: "config" | "library" | "app"; path: string | null; exists: boolean | null; detail: string; size?: number | null; from?: string | null }
 export interface InputSpec { key: string; kinds: string[]; min: number; max: number; role: string | null }
-export interface StageSpec { label: string; step: string; icon: string; out: string | null; inputs: InputSpec[] }
+/** a stage's setting, from its stage.yaml (default: already from config.yaml where it says default_from) */
+export interface StageField { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo"; options?: string[];
+  option_labels?: Record<string, string>; help?: string; default?: any; hide?: boolean; show_if?: Record<string, any[]>; show_kinds?: string[]; placeholder?: string }
+export interface StageSpec { label: string; title: string; group: string; step: string; icon: string; out: string | null; blurb: string; hidden: boolean;
+  inputs: InputSpec[]; fields: StageField[]; rule_type?: string; uploads?: string[] }
+export interface StageGroup { key: string; label: string; stages: string[]; coming: string[] }
 export interface Config {
   path: string; work_dir: string; models_dir: string; data_dir: string; runs_dir: string; python: string;
   check: { group: string; name: string; value: string; exists: boolean | null }[]; ok: number; total: number;
   defaults: any; split: any; threads: Record<string, any>; onnx_threads: string; repartition: number; spark: Record<string, string>;
-  cpus: number; raw: string; stages: Record<string, StageSpec>; coming: Record<string, string>; kinds: string[];
+  cpus: number; raw: string; stages: Record<string, StageSpec>; coming: Record<string, string>; kinds: string[]; groups: StageGroup[];
   home: string; license: LicenseStatus;
 }
-export interface LicenseStatus { path: string; present: boolean; managed: boolean; jsl_version?: string; public_version?: string; ok?: boolean; aws?: boolean; error?: string }
+export interface LicenseStatus { path: string; present: boolean; managed: boolean; jsl_version?: string; public_version?: string; ok?: boolean; aws?: boolean; error?: string;
+  /** the Spark NLP versions the jobs use ([jsl, public]) and whether they are the licence's */
+  libs?: { licence: [string, string] | null; installed: [string, string] | null; ok: boolean; where: "image" | "volume" } }
 export interface Settings { home: string; license: LicenseStatus; aws: { present: boolean; key: string | null; region: string | null; session: boolean }; hf: { present: boolean } }
 export interface LibItem { kind: string; name: string; path?: string; ref?: string; size?: number; source: any; added: string; note?: string; exists: boolean; abs_path: string | null; relinked?: any }
 export interface ConfigState { path: string; raw: string; mtime: number; values: any; backups: { name: string; time: number; size: number }[] }
@@ -128,7 +135,7 @@ export const api = {
   library: () => req<Library>("/api/library"),
   downloads: () => req<{ items: { name: string; kind: string; source: any; description: string; relink_bert?: string | null; added: boolean; error: string | null }[]; file: string; error?: string }>("/api/downloads"),
   uploadStatus: (token: string) => req<{ files: Record<string, number> }>(`/api/library/upload/${e(token)}`),
-  libImport: (body: { kind: string; name: string; source: any; relink_bert?: string | null }) => req<any>("/api/library/import", send("POST", body)),
+  libImport: (body: { kind: string; name: string; source: any; relink_bert?: string | null; rule_type?: string }) => req<any>("/api/library/import", send("POST", body)),
   libRemove: (kind: string, name: string) => req<any>(`/api/library/${e(kind)}/${e(name)}`, send("DELETE")),
   pipelineBert: (name: string) => req<{ pipeline: string; stages: { stage: string; model_dir?: string; utils_dir?: string; ok?: boolean; error?: string }[] }>(`/api/library/pipeline/${e(name)}/bert`),
   relink: (name: string, bert: string) => req<any>(`/api/library/pipeline/${e(name)}/relink`, send("POST", { bert })),
@@ -154,6 +161,8 @@ export const api = {
     req<{ total: number; counts: { status: Record<string, number>; label: Record<string, number> }; rows: EvalError[] }>(
       `/api/jobs/${e(job)}/eval/${k}/errors?status=${e(f.status || "")}&label=${e(f.label || "")}&q=${e(f.q || "")}&offset=${f.offset || 0}&limit=${f.limit || 200}`),
   evalErrorsCsvUrl: (job: string, k: number) => `/api/jobs/${e(job)}/eval/${k}/errors.csv`,
+  jobReport: (job: string, offset = 0, limit = 300) => req<{ columns: string[]; total: number; rows: string[][] }>(`/api/jobs/${e(job)}/report?offset=${offset}&limit=${limit}`),
+  evalXlsxUrl: (job: string) => `/api/jobs/${e(job)}/eval.xlsx`,
   modelLabels: (ref: string, source: string) => req<{ ref: string; labels: string[] }>(`/api/model-labels?ref=${e(ref)}&source=${e(source)}`),
   writeMapped: (body: { ref: string; source: string; label_map: Record<string, string>; output: string }) => req<{ tags_changed: number; path: string }>("/api/labels/write", send("POST", body)),
   configEdit: () => req<ConfigState>("/api/config/edit"),
@@ -162,6 +171,7 @@ export const api = {
   configRestore: (name: string) => req<ConfigState>("/api/config/restore", send("POST", { name })),
   checkPaths: (paths: string[]) => req<{ path: string; resolved: string | null; exists: boolean }[]>("/api/config/check-paths", send("POST", { paths })),
   settings: () => req<Settings>("/api/settings"),
+  updateLibs: () => req<Job>("/api/settings/update-libs", send("POST", {})),
   putLicense: (lic: any) => req<any>("/api/settings/license", send("PUT", lic)),
   putAws: (body: any) => req<Settings>("/api/settings/aws", send("PUT", body)),
   putHf: (token: string) => req<Settings>("/api/settings/hf", send("PUT", { token })),

@@ -92,7 +92,7 @@ def get_config():
             "threads": {k: C.threads(c, k) for k in C.THREAD_DEFAULTS}, "onnx_threads": C.onnx_threads(c),
             "repartition": C.repartition(c), "spark": C.spark_params(c), "cpus": os.cpu_count(), "home": str(C.HOME),
             "license": LB.license_status(c),
-            "raw": Path(c["_path"]).read_text(), **S.public_specs()}
+            "raw": Path(c["_path"]).read_text(), **S.public_specs(c)}
 
 
 @app.get("/api/catalog")
@@ -187,6 +187,22 @@ def code_filter_codes(name: str, offset: int = 0, limit: int = Query(300, le=500
     return {"summary": summ, "total": len(rows), "rows": rows[offset:offset + limit]}
 
 
+@app.get("/api/jobs/{name}/report")
+def job_report(name: str, offset: int = 0, limit: int = Query(300, le=5000)):
+    """any stage's result table: the report.csv its job wrote (shown on the job page as it is)"""
+    import csv as _csv
+    try:
+        f = JI.job_dir(cfg(), name) / "report.csv"
+    except FileNotFoundError as e:
+        bad(e, 404)
+    if not f.exists():
+        return {"columns": [], "total": 0, "rows": []}
+    with open(f, newline="", encoding="utf-8") as fh:
+        rd = _csv.reader(fh)
+        cols, rows = next(rd, []), list(rd)
+    return {"columns": cols, "total": len(rows), "rows": rows[offset:offset + limit]}
+
+
 @app.get("/api/jobs/{name}/eval")
 def eval_report(name: str):
     """an evaluation job: eval/summary.json (scores per dataset and label, raw label counts, settings)"""
@@ -242,6 +258,24 @@ def eval_errors_csv(name: str, k: int):
     return FileResponse(f, filename=f"{name}_{f.name}", media_type="text/csv")
 
 
+@app.get("/api/jobs/{name}/eval.xlsx")
+def eval_xlsx(name: str):
+    """the evaluation report as an Excel workbook (scores, per label, confusion matrices, raw labels, settings; no note text)"""
+    import json as _json
+    from fastapi.responses import Response
+    from . import evalxlsx
+    try:
+        job = JI.job_dir(cfg(), name)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    f = job / "eval" / "summary.json"
+    if not f.exists():
+        bad(f"{name}: no evaluation yet", 404)
+    return Response(evalxlsx.workbook(_json.loads(f.read_text()), name),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}_eval.xlsx"'})
+
+
 _CONLL_INDEX: dict[str, tuple] = {}
 
 
@@ -282,9 +316,10 @@ def _job_conll(name: str) -> Path:
     except FileNotFoundError as e:
         bad(e, 404)
     sj = job / "summary.json"
-    if not sj.exists():
+    made = _json.loads(sj.read_text()).get("conll") if sj.exists() else None
+    if not made:
         bad(FileNotFoundError("this job wrote no CoNLL (yet)"), 404)
-    p = Path(_json.loads(sj.read_text())["conll"]).resolve()
+    p = Path(made).resolve()
     if not any(r in p.parents for r in C.layout_roots(c)) or not p.exists():
         bad(FileNotFoundError(f"the CoNLL is gone: {p}"), 404)
     return p
@@ -336,6 +371,7 @@ def training_report(name: str):
     """a training job: eval scores per evaluation, train loss, train_meta.json, eval_report.md (per label), the model"""
     import json as _json
     from deidflow import progress as PG
+    from stages.training.train_bert import progress as TP   # Train ModernBERT's log lines
     c = cfg()
     try:
         job = JI.job_dir(c, name)
@@ -346,7 +382,7 @@ def training_report(name: str):
     evals, loss, train = [], [], {}
     log = job / "log.txt"
     for line in (PG.log_lines(log.read_text(errors="replace")) if log.exists() else []):
-        m = PG.TRAIN_LOG.match(line)
+        m = TP.TRAIN_LOG.match(line)
         if not m:
             continue
         kv = dict(x.split("=", 1) for x in m.group(3).split() if "=" in x)
@@ -565,7 +601,7 @@ def data_info(kind: str, ref: str, source: str = "config"):
     c = cfg()
     a = S.artifact(c, kind, ref, source)
     try:
-        return DI.info(c, kind, a["detail"] if kind == "base_pipeline" else a.get("path"), ref=ref)
+        return DI.info(c, kind, a["detail"] if kind in C.BY_NAME else a.get("path"), ref=ref)
     except Exception as e:                                  # noqa: BLE001
         return {"kind": kind, "path": a.get("path"), "facts": [["⚠ cannot read it", str(e)[:300]]], "table": None}
 
@@ -811,7 +847,7 @@ def library():
     c = cfg()
     its = []
     for i in LB.items():
-        p = None if i["kind"] == "base_pipeline" else (C.HOME / i["path"] if not os.path.isabs(i["path"]) else Path(i["path"]))
+        p = None if i["kind"] in C.BY_NAME else (C.HOME / i["path"] if not os.path.isabs(i["path"]) else Path(i["path"]))
         its.append({**i, "exists": True if p is None else p.exists(), "abs_path": str(p) if p else None})
     return {"home": str(C.HOME), "kinds": LB.KINDS, "items": its}
 
@@ -864,6 +900,8 @@ def library_import(body: dict = Body(...)):
     c = cfg()
     kind, name, src = body.get("kind"), str(body.get("name") or "").strip(), dict(body.get("source") or {})
     try:
+        if kind not in LB.KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
         LB.check_new(c, kind, name)
         t = src.get("type")
         if kind == "base_pipeline":
@@ -871,6 +909,9 @@ def library_import(body: dict = Body(...)):
             if not _re.match(r"^[A-Za-z0-9_.-]{3,200}$", ref):
                 raise ValueError("JSL pretrained pipeline name, e.g. clinical_deidentification_docwise_benchmark_optimized_v2")
             return {"registered": LB.register(kind, name, None, {"type": "jsl"}, ref=ref)}
+        if kind == "pretrained":
+            from deidflow import pretrained as PT
+            return {"registered": LB.register(kind, name, None, {"type": "jsl"}, ref=PT.check(str(src.get("ref") or "").strip()))}
         if t == "url":
             src["urls"] = [u.strip() for u in (src.get("urls") or []) if u.strip()]
             if not src["urls"] or not all(u.startswith(("https://", "http://")) for u in src["urls"]):
@@ -884,7 +925,7 @@ def library_import(body: dict = Body(...)):
         elif t == "path":
             if not src.get("path"):
                 raise ValueError("a path on this machine")
-            src["mode"] = "link" if src.get("mode") == "link" else "copy"
+            src["mode"] = "link" if src.get("mode") == "link" and kind not in ("rule_based", "ner") else "copy"
         elif t == "upload":
             if not LB.TOKEN_RE.match(str(src.get("token") or "")) or not (LB.UPLOADS / src["token"]).is_dir():
                 raise ValueError("no uploaded files: upload them first")
@@ -893,6 +934,8 @@ def library_import(body: dict = Body(...)):
     except ValueError as e:
         bad(e)
     params = {"kind": kind, "name": name, "source": src, "relink_bert": body.get("relink_bert") or None}
+    if kind == "rule_based" and body.get("rule_type") in RU.TYPES:
+        params["rule_type"] = body["rule_type"]
     job = J.start(c, "fetch", params, f"import {LB.KINDS[kind]['label']} {name} ({src['type']})")
     return JI.summary(c, job)
 
@@ -964,6 +1007,18 @@ def put_license(body: dict = Body(...)):
         return LB.save_license(cfg(), _json.dumps(body))
     except ValueError as e:
         bad(e)
+
+
+@app.post("/api/settings/update-libs")
+def update_libs():
+    """install the libraries of the licence's version (steps/update_libs.py); not while a job runs: it may be using them"""
+    c = cfg()
+    run = [j.name for j in J.all_jobs(c) if J.status(j) == "running"]
+    if run:
+        bad(ValueError(f"a job is running ({', '.join(run[:3])}): wait for it or stop it first"))
+    if not LB.license_status(c)["present"]:
+        bad(ValueError("upload the licence first"))
+    return JI.summary(c, J.start(c, "update_libs", {}, "update the Spark NLP libraries"))
 
 
 @app.put("/api/settings/aws")

@@ -21,7 +21,7 @@ KEEP = 20
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MEM_RE = re.compile(r"^\d+(\.\d+)?[kKmMgGtT]?$")
 ENTRY_SECTIONS = [("data", "notes"), ("data", "conll"), ("data", "preannotation"),
-                  ("models", "pipelines"), ("models", "bert"), ("models", "base_pipelines")]
+                  ("models", "pipelines"), ("models", "bert"), ("models", "base_pipelines"), ("models", "pretrained")]
 
 
 def _yaml() -> YAML:

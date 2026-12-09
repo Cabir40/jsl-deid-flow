@@ -1,0 +1,15 @@
+label: Regex matcher
+icon: Rx
+order: 20
+step: rule_based
+rule_type: regex
+out: rule_based
+uploads: [rule_based]
+inputs: []
+fields:
+  - {key: output, label: rule set, type: text, default: name_cues, hide: true}
+blurb: >
+  RegexMatcherInternal (notebook 40): Java regexes over the note text, the match is the chunk; context words go in a
+  lookbehind / lookahead, shared pieces in parts (<<NAME>>). A rule set of type regex (models/rule_based/<name>/rules.yaml)
+  is built into a fitted RegexMatcherInternalModel, saved next to its rules and tried on an example note; in the Flow,
+  connect its box to Build Pipeline to add it to a pipeline.

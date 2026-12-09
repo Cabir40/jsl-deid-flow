@@ -1,0 +1,18 @@
+label: Label checker → CoNLL
+title: Label checker
+icon: "✓"
+order: 27
+out: conll
+inputs:
+  - {key: data, kinds: [conll, preannotation], min: 1, max: 1}
+fields:
+  - {key: action, label: missed repeats, type: select, options: [label, report], default: report,
+     option_labels: {report: report only (labels unchanged), label: label them too}}
+  - {key: labels, label: "labels to check (empty = all)", type: text, default: "", help: "comma separated, e.g. NAME, DOCTOR, PATIENT, HOSPITAL"}
+  - {key: min_chars, label: shortest entity (letters and digits), type: int, default: 4, help: "shorter ones (initials, ages) repeat by chance"}
+  - {key: output, label: "save as (data/conll/….conll)", type: text, default: checked}
+blurb: >
+  Finds label errors inside each note of a CoNLL (or a pre-annotation, made a CoNLL first as the Code filter stage does),
+  without a model. Missed repeat: the same words are an entity in one place and unlabelled in another, usually a missed label.
+  Two labels: the same words carry different labels in one note. Every finding is listed on the job page; missed repeats
+  can be labelled in the output CoNLL, two labels are only reported.

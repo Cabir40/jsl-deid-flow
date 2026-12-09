@@ -1,0 +1,32 @@
+label: Build Pipeline
+icon: T
+order: 10
+out: pipeline
+uploads: [pipeline, bert, ner, rule_based]
+inputs:
+  - {key: base, kinds: [base_pipeline, pipeline], min: 1, max: 1}
+  - {key: model, kinds: [bert], min: 0, max: 1}
+  # NER models, trained (Train Spark NER) or pretrained (JSL Models Hub): merged with the pipeline's NER chunks
+  - {key: ner, kinds: [ner, pretrained], min: 0, max: 9}
+  - {key: rules, kinds: [rule_based], min: 0, max: 99}
+fields:
+  - {key: mode, label: with a ModernBERT model, type: select, options: [replace, keep_zero_shot], default: replace,
+     help: "replace: the base's NER block → ModernBERT · keep_zero_shot: ModernBERT + the base's zero-shot NER"}
+  - {key: min_conf, label: ModernBERT min confidence, type: float, default: 0, help: "drop ModernBERT spans below it; 0 = keep all"}
+  - key: zs_labels
+    label: "zero-shot models: labels to find (one per line, LABEL: description)"
+    type: textarea
+    show_kinds: [pretrained]
+    default: |-
+      NAME: a person's name (patient, doctor, staff, relative)
+      DATE: a date or part of a date
+      HOSPITAL: a hospital, clinic, department or lab name
+      IDNUM: an ID, medical record or account number
+      PHONE: a phone, fax or pager number
+    help: "for connected zero-shot models; the descriptions are read by the multitask models only. Other pretrained models have their own labels"
+  - {key: zs_threshold, label: zero-shot min confidence, type: float, default: 0.5, show_kinds: [pretrained], help: "0 - 1; chunks below it are dropped"}
+  - {key: output, label: "save as (models/pipelines/…)", type: text, default: pipeline_new}
+blurb: >
+  A JSL de-id pipeline (or a saved one) as the base, + optionally a trained ModernBERT model as its NER stage, + NER
+  models (yours, or pretrained ones of the JSL Models Hub, e.g. zero-shot) merged with its NER chunks, + rule sets as rule stages; saved as a pipeline
+  and tested on an example note.

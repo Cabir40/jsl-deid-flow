@@ -1,0 +1,19 @@
+label: Label filter → CoNLL
+title: Label filter
+icon: "⊖"
+order: 25
+out: conll
+inputs:
+  - {key: data, kinds: [conll, preannotation], min: 1, max: 1}
+fields:
+  - {key: mode, label: labels, type: select, options: [drop, keep], default: drop,
+     option_labels: {drop: drop the labels below, keep: keep only the labels below}}
+  - {key: labels, label: "labels (comma separated)", type: text, default: "",
+     help: "e.g. ORGANIZATION, PROFESSION; their tokens become O. Empty with drop: every label stays"}
+  - {key: empty, label: notes without entities, type: select, options: [keep, drop], default: keep,
+     help: "after the label filter; notes without entities are useful negatives, too many slow training down"}
+  - {key: dedupe, label: drop repeated notes, type: select, options: ["yes", "no"], default: "yes", help: "the same words: kept once"}
+  - {key: output, label: "save as (data/conll/….conll)", type: text, default: filtered}
+blurb: >
+  A CoNLL (or a pre-annotation, made a CoNLL first as the Code filter stage does) → a CoNLL with only the labels you want:
+  the others become O. Notes left without entities and repeated notes can be dropped. The input is not changed.

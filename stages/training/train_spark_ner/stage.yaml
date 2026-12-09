@@ -1,0 +1,29 @@
+label: Train Spark NER
+icon: "◇"
+order: 30
+out: ner
+uploads: [ner, conll, preannotation]
+inputs:
+  # pre-annotations too: each one becomes a CoNLL first, as the Code filter stage makes it
+  - {key: train, kinds: [conll, preannotation], min: 1, max: 99, role: train}
+  - {key: eval, kinds: [conll, preannotation], min: 0, max: 99, role: eval}
+fields:
+  - {key: epochs, label: epochs, type: int, default: 20}
+  - {key: lr, label: learning rate, type: float, default: 0.001}
+  - {key: batch, label: batch, type: int, default: 32}
+  - {key: dropout, label: dropout, type: float, default: 0.5}
+  - {key: validation_split, label: "validation split (0 = none)", type: float, default: 0.1,
+     help: "a share of the training sentences held out to score each epoch (the eval inputs are scored too)"}
+  - {key: use_best, label: keep the best epoch, type: select, options: ["yes", "no"], default: "yes",
+     help: "yes: the epoch with the best validation (or eval) F1, not the last"}
+  - {key: patience, label: "early stopping: epochs without gain (0 = off)", type: int, default: 5}
+  - {key: embeddings, label: word embeddings, type: select, options: [embeddings_clinical], default: embeddings_clinical,
+     help: "the JSL clinical word embeddings the de-id pipelines' NER models use (downloaded once)"}
+  - {key: seed, label: seed, type: int, default: 0}
+  - {key: output, label: "save as (models/ner/…)", type: text, default: spark_ner_new}
+blurb: >
+  Train a Spark NLP NER model (MedicalNerApproach, notebooks 1 and 4.13) on CoNLL files or pre-annotations (made a
+  CoNLL first, as the Code filter stage does), with clinical word embeddings. The model is saved as an NER model
+  (models/ner/<name>: embeddings + NER + converter, reading the pipeline's sentences and tokens) and tried on an
+  example note; connect its box to Build Pipeline to merge its chunks with the pipeline's NER chunks. Per-epoch scores
+  are in the log. The label map (in the Flow) is applied to copies of the inputs first.

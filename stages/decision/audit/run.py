@@ -2,10 +2,11 @@
 
 Follows vendor/leak_windows.py: masked text per note -> its windows() -> P(leak) per window -> a note is
 flagged when any window has P(leak) >= threshold -> docs.jsonl, windows.jsonl, summary.json (same fields).
-The one change: windows are scored by the local guard model (its `leak` question, via vendor/model_worker.py) instead
-of JSL's DM API, so no text leaves the machine.
+The one change: windows are scored on this machine instead of JSL's DM API, so no text leaves it: by a local guard model (its
+`leak` question, via vendor/model_worker.py) or a pretrained DecisionModel of the Models Hub (in Spark, steps/guard.py).
 
-params: datasets [{name, kind: conll|preannotation, path}], size, overlap, threshold, sample_n
+params: datasets [{name, kind: conll|preannotation, path}], size, overlap, threshold, sample_n,
+        guard {name, path} (none: config.yaml models.guard, else the newest)
 """
 from __future__ import annotations
 
@@ -18,9 +19,11 @@ import time
 import pandas as pd
 
 from steps.common import VENDOR, C, load_job, run, save_json, start_spark
+from steps.guard import hub_meta, score as hub_score
 
 job, P, cfg = load_job()
-GUARD = C.resolve(cfg, cfg["models"]["guard"])
+GUARD = C.resolve(cfg, (P.get("guard") or {}).get("path") or cfg["models"]["guard"])
+HUB = hub_meta(GUARD)                                        # a pretrained DecisionModel (scored in Spark), else a local guard folder
 SIZE, OVERLAP, T = int(P["size"]), int(P["overlap"]), float(P["threshold"])
 
 spec = importlib.util.spec_from_file_location("leak_windows", VENDOR / "leak_windows.py")   # windows() of a note
@@ -62,6 +65,12 @@ def masked_notes(ds, out):
 
 
 def ask_guard(texts, out):
+    if HUB:
+        global spark
+        spark = spark or start_spark(cfg)
+        uniq = list(dict.fromkeys(texts))
+        p = dict(zip(uniq, hub_score(spark, HUB, uniq)))
+        return [p[t] for t in texts]
     keys = [hashlib.sha1(w.encode()).hexdigest()[:20] for w in texts]
     cache, req = out / "dm_cache.jsonl", out / "dm_requests.jsonl"
     req.write_text("".join(json.dumps({"key": k, "text": w}) + "\n" for k, w in dict(zip(keys, texts)).items()))
@@ -98,7 +107,7 @@ def leak_check(notes, out):
     summ = {"notes": len(per), "windows": len(jobs), "flagged_notes": sum(r["leak"] for r in per.values()),
             "flagged_windows": sum(len(r["flagged"]) for r in per.values()),
             "failed_requests": sum(r["unanswered"] for r in per.values()),
-            "model": GUARD.parent.name, "threshold": T, "size": SIZE, "overlap": OVERLAP,
+            "model": HUB["hub"] if HUB else GUARD.parent.name, "threshold": T, "size": SIZE, "overlap": OVERLAP,
             "minutes": round((time.time() - t0) / 60, 1)}
     save_json(out / "summary.json", summ)
     # for the review page: the flagged windows with their text

@@ -1,0 +1,21 @@
+label: Data splitter
+icon: "⑃"
+order: 10
+out: null                  # its outputs are the input's kind (notes, CoNLL or pre-annotation): one box per part
+inputs:
+  - {key: data, kinds: [notes, conll, preannotation], min: 1, max: 1}
+fields:
+  - {key: test_pct, label: "test %", type: float, default: 20, help: "train is the rest"}
+  - {key: dev_pct, label: "dev % (0 = no dev part)", type: float, default: 0}
+  - {key: stratify, label: "stratify by column (optional)", type: column, default: "",
+     help: "each value of the column keeps its share in every part (notes, pre-annotations); empty = a random split"}
+  - {key: seed, label: seed, type: int, default: 42, default_from: data.split.random_state,
+     help: "the same input, shares and seed give the same parts"}
+  - {key: existing, label: outputs that exist, type: select, options: [stop, replace],
+     option_labels: {stop: "stop (keep them)", replace: replace them}, default: stop,
+     help: "a run again writes the parts again only with replace"}
+  - {key: output, label: "save as (empty = <input>_split)", type: text, default: ""}
+blurb: >
+  Notes, a CoNLL or a pre-annotation → train / test (/ dev) parts of the same kind, by percentage; optionally
+  stratified by a column so each value keeps its share in every part. Identical note texts always stay in one part (no
+  note in two parts); a CoNLL is split by note. The same input, shares and seed give the same parts.

@@ -1,0 +1,16 @@
+label: DecisionModel
+icon: D
+order: 40
+out: guard
+inputs: []
+fields:
+  - {key: model, label: Models Hub model, type: select, default: phi_guard_3m_v0.7,
+     options: [phi_guard_3m_v0.7, phi_guard_870k_v0.7_fast, phi_guard_3m_v0.6, phi_guard_3m_v0.6_masked, phi_guard_850k_v0.6_fast],
+     help: "PHI Guard: 3m = more accurate, fast = smaller"}
+  - {key: mode, label: question, type: select, options: [leak, harmful], default: leak, show_if: {model: [phi_guard_3m_v0.7, phi_guard_870k_v0.7_fast]},
+     option_labels: {leak: "is any PHI left?", harmful: "is harmful PHI left? (names, IDs, contacts …)"}}
+  - {key: output, label: name of the model box, type: text, default: phi_guard}
+blurb: >
+  A pretrained PHI Guard of the JSL Models Hub (DecisionModel, notebook 51; Spark NLP for Healthcare 7.0.1 or newer): it answers
+  whether PHI is still readable in de-identified text, with a probability. Tried on a raw and a masked example and ready as a
+  guard model box; connect it to PHI leak check. It runs here, no text leaves the machine.

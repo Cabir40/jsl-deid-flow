@@ -1,0 +1,15 @@
+# Stage categories, in the order the sidebar and the Flow palette show them. A stage's category is the folder it is in
+# (stages/<category>/<stage>/stage.yaml). coming: shown greyed in the palette, not runnable yet.
+groups:
+  - key: data
+    label: Data processing
+  - key: pretrained          # already trained models of the JSL Models Hub: set up here, used by Build Pipeline / PHI leak check
+    label: Pretrained models
+  - key: rules
+    label: Rule-based models
+  - key: training            # models you train
+    label: Model training
+  - key: decision
+    label: Decision models
+  - key: pipeline
+    label: Pipelines

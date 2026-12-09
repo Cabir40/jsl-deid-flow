@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { api, type RuleSetInfo } from "../api";
+import { api, type Artifact, type RuleSetInfo } from "../api";
 import { usePoll } from "../util";
 import { labelColor, Marked } from "./dataview";
 import { Modal, useApp } from "./ui";
+import { UploadButton } from "./upload";
 
 const TYPE_NAME: Record<string, string> = { regex: "RegexMatcher", contextual: "ContextualParser", phrases: "TextMatcher" };
 const SAMPLE = "DR GARCIA WILL BE IN MEDICAL ARTS BUILDING.\nConsent obtained, witnessed by Anna Lopez APRN/ Maria Perez / John Brown ARNP.\n"
@@ -10,16 +11,22 @@ const SAMPLE = "DR GARCIA WILL BE IN MEDICAL ARTS BUILDING.\nConsent obtained, w
   + "Recorder: Novak, Peter W APRN; Responsible Provider: Novak, Peter W APRN\nRead by: Smith ON: 01/02/2021. Patient: Doe, Jane MRN 123. Seen by CT today.\n"
   + "Transferred to Lakeside General Emergency Room. SLIDES WERE STAINED AT ACME MOLECULAR LABS AND READ BY THE RIVERSIDE HOSPITAL OF SPRINGFIELD PATHOLOGY DEPARTMENT. Recent Labs reviewed.";
 
+/** changes when a rule set is uploaded or removed: the lists load again */
+const ruleCount = (cat: Artifact[] | null) => (cat || []).filter((a) => a.kind === "rule_based").length;
 const asList = (v: any): string[] => (Array.isArray(v) ? v : String(v || "").split(",")).map((x) => String(x).trim()).filter(Boolean);
 
-/** the Rule-based model stage: which rule set it builds (its name is the stage's output, the rule set box) */
-export function RuleSetSelect({ value, onChange, edit }: { value: string; onChange: (v: string) => void; edit: boolean }) {
-  const { go } = useApp();
-  const [r] = usePoll(api.rules, 0, []);
-  const sets = r?.rules || [];
+/** the stage page of the rule sets of a type (Contextual parser / Regex matcher / Text matcher) */
+export const ruleStage = (type?: string) => ({ contextual: "contextual_parser", regex: "regex_matcher", phrases: "text_matcher" } as Record<string, string>)[type || ""] || "regex_matcher";
+
+/** a rule-based stage: which rule set it builds (its name is the stage's output, the rule set box); type: only the
+ *  rule sets of that type (the stage's rule_type) */
+export function RuleSetSelect({ value, onChange, edit, type, stage }: { value: string; onChange: (v: string) => void; edit: boolean; type?: string; stage?: string }) {
+  const { go, cat } = useApp();
+  const [r] = usePoll(api.rules, 0, [ruleCount(cat)]);
+  const sets = (r?.rules || []).filter((s) => !type || s.type === type || s.name === value);
   const cur = sets.find((s) => s.name === value);
   return (
-    <div className="sec"><h4>rule set</h4>
+    <div className="sec"><div className="lblrow"><h4>rule set</h4>{edit && <span className="uploads"><UploadButton kind="rule_based" small ruleType={type} onDone={onChange} /></span>}</div>
       {!r ? <div className="note">loading…</div> : !edit
         ? <div className="inrow"><span className="nm">{value || "—"}</span><span className="m" style={{ marginLeft: "auto" }}>{cur ? `${TYPE_NAME[cur.type] || cur.type} · ${cur.label} · ${cur.size} ${cur.unit}` : "not found"}</span></div>
         : sets.map((s) => (
@@ -30,15 +37,17 @@ export function RuleSetSelect({ value, onChange, edit }: { value: string; onChan
               {s.error ? <div className="r" style={{ fontSize: 11.5 }}>{s.error}</div> : s.description && <div className="note" style={{ margin: 0 }}>{s.description}</div>}</span>
           </label>))}
       {edit && value && !cur && <div className="need">rule set {value} not found</div>}
-      <div className="note">builds models/rule_based/{value || "<name>"}/model and tries it on an example note · connect its box to Build Pipeline · <span className="link" onClick={() => go("#/stage/rule_based")}>edit rule sets →</span></div>
+      {edit && cur && type && cur.type !== type && <div className="need">{value} is a {TYPE_NAME[cur.type] || cur.type} rule set: use the {TYPE_NAME[cur.type] || cur.type} stage</div>}
+      {r && edit && !sets.length && <div className="note">no {TYPE_NAME[type || ""] || ""} rule sets yet: make one on the stage page</div>}
+      <div className="note">builds models/rule_based/{value || "<name>"}/model and tries it on an example note · connect its box to Build Pipeline · <span className="link" onClick={() => go(`#/stage/${stage && stage !== "rule_based" ? stage : ruleStage(cur?.type || type)}`)}>edit rule sets →</span></div>
     </div>
   );
 }
 
 /** Build Pipeline's rule stages on its page (in the Flow: connect rule set boxes instead): params.rules */
 export function RulePicker({ value, onChange, edit }: { value: any; onChange: (v: string[]) => void; edit: boolean }) {
-  const { go } = useApp();
-  const [r] = usePoll(api.rules, 0, []);
+  const { go, cat } = useApp();
+  const [r] = usePoll(api.rules, 0, [ruleCount(cat)]);
   const chosen = asList(value);
   const sets = r?.rules || [];
   const toggle = (n: string) => onChange(chosen.includes(n) ? chosen.filter((x) => x !== n) : [...chosen, n]);
@@ -57,23 +66,25 @@ export function RulePicker({ value, onChange, edit }: { value: any; onChange: (v
               {s.error ? <div className="r" style={{ fontSize: 11.5 }}>{s.error}</div> : s.description && <div className="note" style={{ margin: 0 }}>{s.description}</div>}</span>
           </label>))}
       {edit && chosen.some((n) => !sets.some((s) => s.name === n)) && <div className="need">not found: {chosen.filter((n) => !sets.some((s) => s.name === n)).join(", ")}</div>}
-      <div className="note">each rule set becomes a stage before the pipeline's rule merger; its chunks are merged with the base's rule chunks · <span className="link" onClick={() => go("#/stage/rule_based")}>edit rule sets →</span></div>
+      <div className="note">each rule set becomes a stage before the pipeline's rule merger; its chunks are merged with the base's rule chunks · <span className="link" onClick={() => go("#/stage/regex_matcher")}>edit rule sets →</span></div>
     </div>
   );
 }
 
-/** the rule sets: built-in and yours, with an editor that checks and tests them */
-export function RuleSetsCard() {
-  const { toast } = useApp();
-  const [r, reload] = usePoll(api.rules, 0, []);
+/** the rule sets (of a type, on its stage's page): built-in and yours, with an editor that checks and tests them */
+export function RuleSetsCard({ type }: { type?: string }) {
+  const { toast, cat } = useApp();
+  const [r0, reload] = usePoll(api.rules, 0, [ruleCount(cat)]);
+  const r = r0 && { ...r0, rules: r0.rules.filter((s) => !type || s.type === type || (s.error && !s.type)),
+    templates: Object.fromEntries(Object.entries(r0.templates).filter(([t]) => !type || t === type)) };
   const [ed, setEd] = useState<{ name: string; yaml: string; builtin: boolean; isNew: boolean } | null>(null);
   const open = (s: RuleSetInfo) => api.ruleGet(s.name).then((x) => setEd({ name: x.name, yaml: x.yaml, builtin: x.source === "built-in", isNew: false })).catch((e) => toast(e.message, "err"));
   const remove = (s: RuleSetInfo) => { if (confirm(`Delete your rule set ${s.name}?`)) api.ruleDelete(s.name).then(() => { toast(`deleted ${s.name}`); reload(); }).catch((e) => toast(e.message, "err")); };
   return (
     <div className="card mt">
-      <header><span className="t">Rule sets</span><span className="m">rule stages Build Pipeline can add · yours are kept in {r?.home || "rules/"}</span><span className="spacer" />
+      <header><span className="t">{type ? `${TYPE_NAME[type] || type} rule sets` : "Rule sets"}</span><span className="m">rule stages Build Pipeline can add · yours are kept in {r?.home || "rules/"}</span><span className="spacer" />
         {Object.keys(r?.templates || {}).map((t) => <button key={t} className="btn small" onClick={() => setEd({ name: "", yaml: r!.templates[t], builtin: false, isNew: true })}>+ new {TYPE_NAME[t]}</button>)}</header>
-      {!r ? <div className="empty">loading…</div> : !r.rules.length ? <div className="empty">no rule sets yet</div> :
+      {!r ? <div className="empty">loading…</div> : !r.rules.length ? <div className="empty">no {type ? `${TYPE_NAME[type] || type} ` : ""}rule sets yet: + new above</div> :
         <table><thead><tr><th>name</th><th>label</th><th>type</th><th>size</th><th>description</th><th>from</th><th></th></tr></thead>
           <tbody>{r.rules.map((s) => (
             <tr key={s.name}><td className="mono">{s.name}</td><td className="mono" style={{ color: labelColor(s.label || "?") }}>{s.label}</td>

@@ -38,13 +38,18 @@ rule sets' `rules.yaml` files are in git.
 | Screen / stage | What it does |
 |---|---|
 | **Flow** | The flow as a graph: data, models and stages as boxes. **Monitor** shows live status, progress and logs; **✎ Edit** adds (double-click or drag from the palette), connects, moves and deletes them. **▶ Run flow** runs every stage that isn't done, in order. |
-| **1 · Data splitter** | Splits notes, a CoNLL or a pre-annotation into train / test (/ dev) parts of the same kind by percentage, optionally **stratified by a column** (each value keeps its share in every part). Identical note texts always stay in one part, a CoNLL is split by note, and the same seed gives the same parts. |
-| **2 · Rule-based model** | Builds a rule set (regex, contextual or phrases) into its Spark NLP annotator, saves it in `models/rule_based/<name>/` and tries it on an example note. In the Flow, connect its rule set box to Build Pipeline. |
-| **3 · Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus any number of **rule sets** as rule stages. Saved as a pipeline and tested on an example note. |
-| **4 · Prediction** | Runs one or more pipelines over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; a sample of each dataset (`25%`, `300` notes). Each pipeline × dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels: a **pipeline vs dataset** matrix (F1, recall, precision, found or leaked), per-label comparison of the pipelines, a **classification report** (per label + micro / macro / weighted averages, found and leaked chunks) and a span-level **confusion matrix**, with every miss and false positive shown in its text. A label map aligns the label sets; map a label to `O` to leave it out of the scores. |
-| **5 · Code filter** | Label clean-up: identifier-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to `O`; writes a cleaned CoNLL. |
-| **6 · PHI leak check** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
-| **7 · Train ModernBERT** | Fine-tunes a ModernBERT PHI NER model on CoNLL files or pre-annotations (made a CoNLL first, as Code filter does), with a label map and an optional sample of each input (`25%`, `300` notes); loss and F1 charts. |
+| *Data processing* · **Data splitter** | Splits notes, a CoNLL or a pre-annotation into train / test (/ dev) parts of the same kind by percentage, optionally **stratified by a column** (each value keeps its share in every part). Identical note texts always stay in one part, a CoNLL is split by note, and the same seed gives the same parts. |
+| *Data processing* · **Code filter** | Label clean-up: identifier-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to `O`; writes a cleaned CoNLL. |
+| *Data processing* · **Label filter** | Keeps or drops labels of a CoNLL or pre-annotation (the others become O); can drop notes without entities and repeated notes. |
+| *Data processing* · **Label checker** | Finds label errors inside each note without a model: words labelled in one place and not in another, or with two labels. Reports them, and can label the missed ones. |
+| *Data processing* · **Merge CoNLLs** | Several CoNLLs and pre-annotations into one CoNLL, repeated notes once. |
+| *Pretrained models* · **Medical NER, Zero-shot NER, FlashBERT, DecisionModel** | Sets up a model of the JSL Models Hub without training: which model, the labels to find and the min confidence (zero-shot), tried on an example note. The NER ones connect to Build Pipeline, a DecisionModel (PHI Guard) to PHI leak check. |
+| *Rule-based models* · **Contextual parser, Regex matcher, Text matcher** | Builds a rule set (regex, contextual or phrases) into its Spark NLP annotator, saves it in `models/rule_based/<name>/` and tries it on an example note. In the Flow, connect its rule set box to Build Pipeline. |
+| *Model training* · **Train ModernBERT** | Fine-tunes a ModernBERT PHI NER model on CoNLL files or pre-annotations (made a CoNLL first, as Code filter does), with a label map and an optional sample of each input (`25%`, `300` notes); loss and F1 charts. |
+| *Model training* · **Train Spark NER** | Trains a Spark NLP NER model (MedicalNerApproach, clinical word embeddings) on CoNLL files or pre-annotations; per-epoch scores in the log. Its model connects to Build Pipeline. |
+| *Decision models* · **PHI leak check** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
+| *Pipelines* · **Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus any number of **rule sets** as rule stages. Saved as a pipeline and tested on an example note. NER models can be merged in: yours (Train Spark NER) or pretrained ones of the JSL Models Hub, e.g. zero-shot models with the labels you list. |
+| *Pipelines* · **Prediction** | Runs one or more pipelines over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; a sample of each dataset (`25%`, `300` notes). Each pipeline × dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels: a **pipelines × datasets** table (precision, recall, F1, found, leaked), the labels × pipelines per dataset, a **classification report** (per label + micro / macro / weighted averages, found and leaked chunks) and the span-level **confusion matrices** of the pipelines side by side, with every miss and false positive shown in its text. **⬇ Excel** downloads the whole report as one workbook (numbers and labels only, no note text). A label map aligns the label sets; map a label to `O` to leave it out of the scores. |
 | **View data** | Any notes file, CoNLL or pre-annotation, note by note, with its labels highlighted; search and label filter. |
 | **Data & models · All jobs · Config** | What is imported and made, every job with its log, the settings and credentials. |
 
@@ -89,6 +94,13 @@ ending in Hospital, Medical Center, Clinic, Labs …, or right before "Emergency
 the Rule-based models page; the Rule-based model stage (and each Build Pipeline) saves a set's rule file and fitted
 model in its folder, ready for
 `RegexMatcherInternalModel.load("models/rule_based/<name>/model")` in a notebook.
+
+
+### A new licence version
+
+The Spark NLP libraries are installed when the Docker image is built, in the version of that licence; a licence only opens its own
+version. After uploading a licence of another version (Config → Credentials) click **Update libraries**: they are installed once on
+the data volume (`cache/jsl_libs/`), checked with a Spark start, and stay after restarts and rebuilds.
 
 ## Requirements
 

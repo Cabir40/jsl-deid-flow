@@ -1,4 +1,5 @@
-"""Background jobs: each step runs as `python -m steps.<step> --job <dir>` in its own process group, so it keeps running
+"""Background jobs: each step runs as `python -m <its module> --job <dir>` (a stage's run.py, stages/; or steps/<step>.py)
+in its own process group, so it keeps running
 when the browser closes, and can be stopped from the UI.
 
 A job folder `runs/<time>_<step>/` holds job.json (step, params, config, pid), log.txt, and exit_code when it ends.
@@ -36,7 +37,8 @@ def start(cfg: dict, step: str, params: dict, label: str = "") -> Path:
     info = {"step": step, "label": label, "params": params, "config": cfg["_path"], "started": time.time()}
     (job / "job.json").write_text(json.dumps(info, indent=1, default=str))
     q = shlex.quote
-    inner = (f"echo $$ > {q(str(job / 'pid'))}; {q(cfg['python'])} -u -m steps.{step} --job {q(str(job))} "
+    import stages as REG                                     # a stage's job: stages/<category>/<stage>/run.py
+    inner = (f"echo $$ > {q(str(job / 'pid'))}; {q(cfg['python'])} -u -m {REG.step_module(step)} --job {q(str(job))} "
              f"> {q(str(job / 'log.txt'))} 2>&1; echo $? > {q(str(job / 'exit_code'))}")
     # fully detached: a helper shell starts the job in its own session and exits at once, so the job is no child of
     # this server (stopping or restarting the server, however it is done, never takes a running job with it)

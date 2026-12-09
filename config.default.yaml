@@ -40,6 +40,7 @@ models:
   base_pipelines:               # JSL pretrained de-id pipelines (downloaded with the licence on first use)
     large_v2: clinical_deidentification_docwise_benchmark_large_v2
     optimized_v2: clinical_deidentification_docwise_benchmark_optimized_v2
+  pretrained: {}                # more JSL Models Hub NER models, name: hub name (zeroshot_ner..., ner_..., ...); the zero-shot de-id ones are built in
   pipelines: {}
   bert: {}
   guard: ""                     # "" = the newest guard model in the library
