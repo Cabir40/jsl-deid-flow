@@ -37,7 +37,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .link { color: var(--blue); cursor: pointer; } .link:hover { text-decoration: underline; }
 
 /* sidebar */
-.side { border-right: 1px solid var(--line); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; background: #0d1117; overflow: hidden; }
+.side { border-right: 1px solid var(--line); padding: 12px 8px 0; display: flex; flex-direction: column; gap: 2px; background: #0d1117; overflow-x: hidden; overflow-y: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: #2a3442 transparent; }
+.side > * { flex-shrink: 0; } .side::-webkit-scrollbar { width: 6px; } .side::-webkit-scrollbar-thumb { background: #2a3442; border-radius: 3px; }
 .side h6 { margin: 14px 8px 6px; font: 500 10.5px var(--mono); color: var(--dim); text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
 .nav { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 5px; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .nav:hover { background: var(--panel); color: var(--text); }
@@ -45,7 +46,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .nav .n { font: 11px var(--mono); color: var(--dim); width: 22px; text-align: center; flex: none; }
 .nav .badge { margin-left: auto; font: 10.5px var(--mono); padding: 0 6px; border-radius: 9px; background: #3a2f12; color: var(--amber); }
 .nav .badge.gray { background: #222a35; color: var(--muted); }
-.side .foot { margin-top: auto; padding: 10px 4px 2px; font: 11px var(--mono); color: var(--dim); border-top: 1px solid var(--line); white-space: nowrap; display: flex; gap: 8px; align-items: center; }
+.side .foot { position: sticky; bottom: 0; background: #0d1117; margin-top: auto; padding: 10px 4px 10px; font: 11px var(--mono); color: var(--dim); border-top: 1px solid var(--line); white-space: nowrap; display: flex; gap: 8px; align-items: center; }
 .side .foot .tg { cursor: pointer; padding: 2px 6px; border: 1px solid var(--line2); border-radius: 4px; }
 .app.slim .side h6 { visibility: hidden; height: 1px; margin: 8px 0; }
 .app.slim .nav .lbl, .app.slim .nav .badge, .app.slim .side .foot .txt { display: none; }
