@@ -1,13 +1,13 @@
-"""Data splitter job: notes, a CoNLL or a pre-annotation -> train / test (/ dev) parts of the same kind, by percentage,
+"""Data splitter job: notes, a CoNLL or a pre-annotation -> parts of the same kind (train / test (/ dev), or any parts: A, B, ...), by percentage,
 optionally stratified by a column (notes and pre-annotations: e.g. DOCUMENT_TYPE). Identical note texts always land in
 the same part, so no note is in two parts; a CoNLL is split by note (-DOCSTART- block), or by sentence when it holds
 one note. The same input, shares and seed give the same parts.
 
-Outputs (named <output>_train, <output>_test, <output>_dev), of the input's kind: data/notes/<name>.csv (.parquet when
+Outputs (named <output>_train, _test, _dev, any other part <output>_part_<name>), of the input's kind: data/notes/<name>.csv (.parquet when
 the input is parquet), data/conll/<name>.conll, data/preannotation/<name>.parquet (one file, the input's own columns
 and types); the job folder: summary.json (the parts, and the stratify column's values per part).
 
-params: input {name, kind, path}, test_pct, dev_pct, stratify (a column, or None), seed, outputs {train, test[, dev]},
+params: input {name, kind, path}, parts [{name, pct}] (older jobs: test_pct, dev_pct), stratify (a column, or None), seed, outputs {part: name},
         output, existing (replace: outputs that exist are written over; else the job stops before changing anything)
 """
 from __future__ import annotations
@@ -15,16 +15,17 @@ from __future__ import annotations
 import collections
 from pathlib import Path
 
+from stages.data.split_data.build import parts_of
 from steps.common import C, load_job, save_json
 
 job, P, cfg = load_job()
 inp = P["input"]
 kind, src = inp["kind"], Path(inp["path"])
-TEST, DEV = float(P["test_pct"]) / 100, float(P.get("dev_pct") or 0) / 100
+SHARES = [(x["name"], float(x["pct"]) / 100) for x in parts_of(P)]   # the first part gets what the others leave
 SEED = int(P.get("seed") or 42)
 STRAT = (P.get("stratify") or "").strip() or None
 OUTS = P["outputs"]
-PARTS = [p for p in ("train", "test", "dev") if p in OUTS]
+PARTS = [n for n, _f in SHARES]
 PARQUET_NOTES = kind == "notes" and (src.suffix == ".parquet" or src.is_dir())
 
 
@@ -52,10 +53,11 @@ if there and P.get("existing") != "replace":
 
 
 def assign(n: int, y: list | None) -> list[str]:
-    """unit (a group of identical texts) -> its part, with the shares asked for; y: each unit's stratify value"""
+    """unit (a group of identical texts) -> its part, with the shares asked for; y: each unit's stratify value. The parts after
+    the first are cut off in turn (each its share of all), the first keeps the rest: train / test (/ dev) cut test, then dev, as before"""
     from sklearn.model_selection import train_test_split
-    if n < (3 if DEV else 2):
-        raise SystemExit(f"Error: {n} unit(s) to split: too few")
+    if n < len(SHARES):
+        raise SystemExit(f"Error: {n} unit(s) to split into {len(SHARES)} parts: too few")
 
     def cut(ids, frac, yy, what):
         if yy is not None:
@@ -67,14 +69,14 @@ def assign(n: int, y: list | None) -> list[str]:
                 print(f"{what}: a stratified split is not possible here ({e}): a random split", flush=True)
         return train_test_split(ids, test_size=frac, random_state=SEED)
 
-    part = ["train"] * n
-    rest, test = cut(list(range(n)), TEST, y, "test")
-    for i in test:
-        part[i] = "test"
-    if DEV:
-        _, dev = cut(rest, DEV / (1 - TEST), [y[i] for i in rest] if y is not None else None, "dev")
-        for i in dev:
-            part[i] = "dev"
+    part, rest, left = [SHARES[0][0]] * n, list(range(n)), 1.0
+    for name, f in SHARES[1:]:
+        if len(rest) < 2:
+            raise SystemExit(f"Error: {n} unit(s): too few for these parts ({name} gets none)")
+        rest, got = cut(rest, min(f / left, 1 - 1 / len(rest)), [y[i] for i in rest] if y is not None else None, name)
+        for i in got:
+            part[i] = name
+        left -= f
     return part
 
 
@@ -93,7 +95,7 @@ def strat_values(col: list) -> list[str]:
     return ["(empty)" if v is None or str(v) in ("", "nan", "NaT", "None") else str(v) for v in col]
 
 
-summary = {"input": inp["name"], "kind": kind, "test_pct": TEST * 100, "dev_pct": DEV * 100, "seed": SEED, "stratify": STRAT}
+summary = {"input": inp["name"], "kind": kind, "parts": [{"name": nm, "pct": round(f * 100, 6)} for nm, f in SHARES], "seed": SEED, "stratify": STRAT}
 by_part = collections.defaultdict(collections.Counter)                 # stratify value -> rows per part
 rows_per_part = collections.Counter()
 

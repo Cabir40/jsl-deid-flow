@@ -9,7 +9,7 @@ from pathlib import Path
 import stages as REG
 from deidflow import config as C
 from deidflow import pretrained as PT
-from stages.data.split_data.build import split_outputs  # noqa: F401  (used by flows, notebook)
+from stages.data.split_data.build import parts_of, split_outputs  # noqa: F401  (used by flows, notebook)
 from stages.pipeline.prediction.build import NO_GROUND_TRUTH, prediction_job_outputs, prediction_outputs  # noqa: F401
 
 # stage type -> {label, group, step, icon, out, inputs: [(key, data kinds, min, max, edge role)], ...} from stage.yaml

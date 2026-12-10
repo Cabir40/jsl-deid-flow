@@ -2,7 +2,7 @@ import type { Artifact, Config, FlowEdge, FlowNode, StageField } from "./api";
 import { pipelineProblems } from "./pipeline";
 
 // type column: a column of the stage's input (components/columns ColumnSelect)
-export interface Field { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo" | "bool" | "pipeline"; options?: string[]; rows?: number; help?: string; def: (c: Config) => any; placeholder?: string; showKinds?: string[];
+export interface Field { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo" | "bool" | "pipeline" | "parts"; options?: string[]; rows?: number; help?: string; def: (c: Config) => any; placeholder?: string; showKinds?: string[];
   show?: (params: Record<string, any>) => boolean;                        // only shown when this is true
   optionLabels?: Record<string, string>; helpFn?: (params: Record<string, any>) => string }
 /** a select field's options as {value, label}; an older value not in the list stays selectable */
@@ -20,16 +20,9 @@ const D = (c: Config, sec: string) => (c.defaults && c.defaults[sec]) || {};
 
 // the parameters of each stage type come from its stage.yaml (stages/<category>/<stage>/, via /api/config); the hooks
 // below only add help texts that change with the other settings
-const pct = (v: any, d: number) => (v === undefined || v === "" || isNaN(Number(v)) ? d : Number(v));
-const shares = (p: Record<string, any>) => {
-  const t = pct(p.test_pct, 20), d = pct(p.dev_pct, 0);
-  return t <= 0 || t + d >= 100 ? "test above 0, test + dev below 100" : `train ${+(100 - t - d).toFixed(2)}% · test ${t}%${d ? ` · dev ${d}%` : ""}`;
-};
 const FIELD_HOOKS: Record<string, Record<string, Partial<Field>>> = {
   split_data: {
-    test_pct: { helpFn: (p) => `${shares(p)} · train is the rest` },
-    dev_pct: { helpFn: (p) => shares(p) },
-    output: { helpFn: (p) => `→ ${Object.values(splitOutputs(p.output || "<input>_split", pct(p.dev_pct, 0) > 0)).join(", ")} · the input's kind (notes, CoNLL or pre-annotation); identical note texts stay in one part` },
+    output: { helpFn: (p) => `→ ${Object.values(splitOutputs(p.output || "<input>_split", splitParts(p))).join(", ")} · the input's kind (notes, CoNLL or pre-annotation); identical note texts stay in one part` },
   },
   prediction: {
     mode: { helpFn: (p) => p.mode === "eval" ? "predictions, then scores against the input's labels: the input needs ground truth, so a CoNLL or a pre-annotation, not notes" : "the pipeline's predictions only; any input: notes, a CoNLL or a pre-annotation" },
@@ -75,9 +68,20 @@ export function stagePage(c: Config | null, stage: string): { title: string; blu
 
 /** a Prediction stage's output names per dataset (same rule as server/stages.py prediction_outputs): one dataset ->
  *  <out> (test - train: <out>_test, <out>_train); several -> <out>_<dataset> (+ _test / _train) */
-/** a Data splitter's output names (same rule as server/stages.py split_outputs) */
-export function splitOutputs(out: string, dev: boolean): Record<string, string> {
-  return { train: `${out}_train`, test: `${out}_test`, ...(dev ? { dev: `${out}_dev` } : {}) };
+export type SplitPart = { name: string; pct: number | string };
+/** a Data splitter's parts (same rule as stages/data/split_data/build.py parts_of): older settings have test % and dev % */
+export function splitParts(p: Record<string, any>): SplitPart[] {
+  if (Array.isArray(p.parts) && p.parts.length) return p.parts;
+  const n = (v: any, d: number) => (v === undefined || v === "" || isNaN(Number(v)) ? d : Number(v));
+  const t = n(p.test_pct, 20), d = n(p.dev_pct, 0);
+  return [{ name: "train", pct: +(100 - t - d).toFixed(6) }, { name: "test", pct: t }, ...(d ? [{ name: "dev", pct: d }] : [])];
+}
+/** a Data splitter's output names (same rule as build.py split_outputs): <out>_train / _test / _dev, any other part <out>_part_<name> */
+export function splitOutputs(out: string, parts: SplitPart[]): Record<string, string> {
+  return Object.fromEntries(parts.filter((x) => String(x.name).trim()).map((x) => {
+    const n = String(x.name).trim();
+    return [n, ["train", "test", "dev"].includes(n) ? `${out}_${n}` : `${out}_part_${n}`];
+  }));
 }
 /** a Prediction's output names (same rule as server/stages.py prediction_outputs); several pipelines: one list per
  *  pipeline and dataset, <out>_<pipeline>[_<dataset>][_test / _train] */

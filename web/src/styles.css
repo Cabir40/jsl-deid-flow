@@ -431,3 +431,6 @@ th.jc, td.jc { width: 1%; padding-left: 8px; padding-right: 4px; } .jc input { m
 .jobsel { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: #14223a; font-size: 12.5px; }
 .jobdel { max-height: 220px; overflow: auto; display: grid; gap: 7px; }
 table.jobs th, table.jobs td { padding-left: 8px; padding-right: 8px; } table.jobs .ell { max-width: clamp(140px, 18vw, 420px); }
+.form .field.parts { grid-column: span 2; min-width: 330px; } .partsin table { width: auto; margin: 4px 0; } .partsin td, .partsin th { padding: 2px 6px 2px 0; border: 0; }
+.partsin td:first-child .in { width: 120px; } .partsin td:nth-child(2) .in { width: 70px; } .partsin .presets { display: flex; flex-wrap: wrap; gap: 4px; } .partsin .foot { display: flex; gap: 10px; align-items: center; font: 11.5px var(--mono); }
+.in.badin { border-color: var(--red); } .jdel:disabled { opacity: .25; cursor: default; }

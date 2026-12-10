@@ -22,7 +22,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent
-FIELD_TYPES = ("text", "int", "float", "select", "column", "textarea", "combo", "bool", "pipeline")
+FIELD_TYPES = ("text", "int", "float", "select", "column", "textarea", "combo", "bool", "pipeline", "parts")
 
 
 @lru_cache(maxsize=1)

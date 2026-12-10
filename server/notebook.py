@@ -92,8 +92,8 @@ def _suffixed(flow: dict, sfx: str) -> dict:
             new = [o for x in S.prediction_outputs(out + sfx, [n["ref"] for n in ins], split, pp) for o in x]
             ren = dict(zip(old, new))
         elif st["stage"] == "split_data":
-            dev = float(p.get("dev_pct") or 0) > 0
-            ren = {S.split_outputs(out, dev)[k]: v for k, v in S.split_outputs(out + sfx, dev).items()}
+            parts = S.parts_of(p)
+            ren = {S.split_outputs(out, parts)[k]: v for k, v in S.split_outputs(out + sfx, parts).items()}
         else:
             ren = {out: out + sfx}
         p["output"] = out + sfx

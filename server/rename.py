@@ -91,7 +91,7 @@ def rename(cfg: dict, kind: str, ref: str, source: str, new: str, dry: bool = Fa
             if st.get("stage") in ("prediction", "split_data"):
                 out = (st.get("params") or {}).get("output")
                 raise ValueError(f"{ref} is made by {st['name']} (flow {u['flow']}): its outputs are named after its "
-                                 f"save as ({out!r} -> {out}_train / {out}_test ...); change that instead")
+                                 f"save as ({out!r} -> {out}_train / {out}_part_A ...); change that instead")
     LB.check_new(cfg, kind, new)
 
     move, lib = None, None                               # (from, to) on disk; the library entry

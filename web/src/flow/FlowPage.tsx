@@ -1,3 +1,4 @@
+import * as S2 from "../stages";
 import {
   Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeProps,
@@ -367,20 +368,20 @@ function FlowEditor({ edit }: { edit: boolean }) {
       const pipes = cur.edges.filter((e) => e.target === st.id && ["pipeline", "base_pipeline"].includes(cur.defs[e.source]?.kind || "")).map((e) => cur.defs[e.source].ref || "");
       // Prediction: pre-annotations named after its save as and datasets; Data splitter: <out>_train / _test (/ _dev), the input's kind
       const split = st.stage === "split_data", kind = split ? cur.defs[ins_[0]?.source]?.kind : "preannotation";
-      const dev = Number(p_.dev_pct) > 0;
+      const parts = split ? S2.splitParts(p_) : [];
       let out_ = out;
       if (split && !out_.trim() && kind && refs[0]) {                        // the splitter's save as, if empty: <input>_split
         out_ = `${refs[0]}_split`;
         nd[st.id] = { ...nd[st.id], params: { ...p_, output: out_ } };
         said.push(`${st.name}: save as ${out_}`);
       }
-      const sig = JSON.stringify(split ? [out_, kind, dev] : [out, refs, p_.split || "all", pipes.length > 1 ? pipes : []]), prev = preSig.current[st.id];
+      const sig = JSON.stringify(split ? [out_, kind, parts.map((x) => String(x.name).trim())] : [out, refs, p_.split || "all", pipes.length > 1 ? pipes : []]), prev = preSig.current[st.id];
       preSig.current[st.id] = sig;
       const none = split && kind && !cur.edges.some((e) => e.source === st.id && cur.defs[e.target]?.type === "data");
       if (!none && (prev === undefined || prev === sig)) continue;         // first look, or nothing that decides its outputs changed
       if (!split && ((refs.length > 1 && refs.some((r) => !r)) || (pipes.length > 1 && pipes.some((r) => !r)))) continue;   // one not picked yet
       if (split && !kind) continue;                                        // no input yet: its kind decides the outputs'
-      const want = split ? Object.values(splitOutputs(out_, dev)) : predictionOutputs(out, refs, p_.split, pipes.length > 1 ? pipes : undefined).flat();
+      const want = split ? Object.values(splitOutputs(out_, parts)) : predictionOutputs(out, refs, p_.split, pipes.length > 1 ? pipes : undefined).flat();
       const have = cur.edges.filter((e) => e.source === st.id && cur.defs[e.target]?.type === "data").map((e) => e.target);
       const used = new Set<string>(), free: string[] = [];
       for (const id of have) {
@@ -1015,7 +1016,7 @@ function Inspector(p: InspProps) {
             return <FieldInput key={f.key} f={f} params={params} art={src ? { kind: src.kind!, ref: src.ref!, source: src.source || "config" } : null}
               onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />; })
           : <div className="kv">{stageFields(cfg, n.stage!).filter((f) => f.type !== "pipeline" && shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) =>
-              <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || (f.type === "bool" ? (params[f.key] ? "True" : "False") : f.key === "zs_labels" ? String(params[f.key]).split("\n").map((x) => x.split(":")[0].trim()).filter(Boolean).join(", ") : String(params[f.key]).slice(0, 160))}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
+              <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || (f.type === "parts" ? S2.splitParts(params).map((x) => `${x.name} ${x.pct}%`).join(" · ") : f.type === "bool" ? (params[f.key] ? "True" : "False") : f.key === "zs_labels" ? String(params[f.key]).split("\n").map((x) => x.split(":")[0].trim()).filter(Boolean).join(", ") : String(params[f.key]).slice(0, 160))}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
         {edit && d.status === "run" && <div className="note">running: changes apply to the next run</div>}
       </div>
       {d.job && (!edit || st === "run") && <JobMini job={d.job} running={st === "run"} progress={edit && st === "run" ? d.progress : undefined} />}   {/* edit mode: while it runs */}

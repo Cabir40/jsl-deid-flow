@@ -28,7 +28,7 @@ export interface JobDelete { name: string; label: string; step: string; size: nu
 export interface Artifact { id: string; kind: string; ref: string; source: "config" | "app"; origin: "config" | "library" | "app"; path: string | null; exists: boolean | null; detail: string; size?: number | null; from?: string | null }
 export interface InputSpec { key: string; kinds: string[]; min: number; max: number; role: string | null }
 /** a stage's setting, from its stage.yaml (default: already from config.yaml where it says default_from) */
-export interface StageField { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo" | "bool" | "pipeline"; options?: string[];
+export interface StageField { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo" | "bool" | "pipeline" | "parts"; options?: string[];
   option_labels?: Record<string, string>; option_help?: Record<string, string>; rows?: number; help?: string; default?: any; hide?: boolean; show_if?: Record<string, any[]>; show_kinds?: string[]; placeholder?: string }
 export interface StageSpec { label: string; title: string; group: string; step: string; icon: string; out: string | null; blurb: string; hidden: boolean;
   inputs: InputSpec[]; fields: StageField[]; rule_type?: string; uploads?: string[];
