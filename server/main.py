@@ -1296,6 +1296,19 @@ def library_remove(kind: str, name: str):
         bad(e, 404)
 
 
+@app.post("/api/data/delete")
+def data_delete(body: dict = Body(...)):
+    """{kind, ref, check}: delete a data file or model the app made (models/, data/); check: only tell what it would do"""
+    from . import datadel
+    kind, ref = str(body.get("kind") or ""), str(body.get("ref") or "")
+    try:
+        return datadel.check(cfg(), kind, ref) if body.get("check") else datadel.delete(cfg(), kind, ref)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, OSError) as e:
+        bad(e)
+
+
 @app.get("/api/library/pipeline/{name}/bert")
 def pipeline_bert(name: str):
     c = cfg()

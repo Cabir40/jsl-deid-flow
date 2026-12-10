@@ -48,7 +48,7 @@ def check(parts: list[dict]) -> list[dict]:
 
 def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict, str]:
     a = inputs["data"][0]
-    out = out or f"{a['ref']}_split"                     # save as left empty: <input>_split (as the Flow names it)
+    out = out or a["ref"]                                # save as left empty: the input's name -> <input>_part_A, <input>_train ... (as the Flow names it)
     if not a.get("path"):
         raise ValueError(f"{a['ref']}: no file for this {a['kind']}")
     parts = check(parts_of(P))

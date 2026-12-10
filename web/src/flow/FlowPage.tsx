@@ -370,8 +370,8 @@ function FlowEditor({ edit }: { edit: boolean }) {
       const split = st.stage === "split_data", kind = split ? cur.defs[ins_[0]?.source]?.kind : "preannotation";
       const parts = split ? S2.splitParts(p_) : [];
       let out_ = out;
-      if (split && !out_.trim() && kind && refs[0]) {                        // the splitter's save as, if empty: <input>_split
-        out_ = `${refs[0]}_split`;
+      if (split && !out_.trim() && kind && refs[0]) {                        // the splitter's save as, if empty: the input's name
+        out_ = refs[0];
         nd[st.id] = { ...nd[st.id], params: { ...p_, output: out_ } };
         said.push(`${st.name}: save as ${out_}`);
       }

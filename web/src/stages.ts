@@ -22,7 +22,7 @@ const D = (c: Config, sec: string) => (c.defaults && c.defaults[sec]) || {};
 // below only add help texts that change with the other settings
 const FIELD_HOOKS: Record<string, Record<string, Partial<Field>>> = {
   split_data: {
-    output: { helpFn: (p) => `→ ${Object.values(splitOutputs(p.output || "<input>_split", splitParts(p))).join(", ")} · the input's kind (notes, CoNLL or pre-annotation); identical note texts stay in one part` },
+    output: { helpFn: (p) => `→ ${Object.values(splitOutputs(p.output || "<input>", splitParts(p))).join(", ")} · the input's kind (notes, CoNLL or pre-annotation); identical note texts stay in one part` },
   },
   prediction: {
     mode: { helpFn: (p) => p.mode === "eval" ? "predictions, then scores against the input's labels: the input needs ground truth, so a CoNLL or a pre-annotation, not notes" : "the pipeline's predictions only; any input: notes, a CoNLL or a pre-annotation" },

@@ -184,6 +184,16 @@ export function LibraryPage() {
       <div className="note mt">Flows that use it will show it as missing.</div>
     </Modal>);
   };
+  const del = (a: Artifact) => api.dataDeleteCheck(a.kind, a.ref).then((c) => setModal(
+    <Modal title={`Delete ${KIND_LABEL[a.kind]} "${a.ref}"?`} onClose={() => setModal(null)}
+      actions={<><button className="btn" onClick={() => setModal(null)}>Cancel</button>
+        {a.kind === "pipeline" && c.problem?.startsWith("a custom pipeline") ? <button className="btn primary" onClick={() => { setModal(null); go(`#/stage/custom_pipeline/${encodeURIComponent(a.ref)}`); }}>Open it on Custom Pipeline</button>
+          : <button className="btn dangerfill" disabled={!!c.problem} onClick={() => api.dataDelete(a.kind, a.ref).then((r) => { setModal(null); reload(); toast(`deleted ${r.deleted} · ${fmtBytes(r.size)} freed`, "ok"); }).catch((e) => toast(e.message, "err"))}>Delete</button>}</>}>
+      {c.problem ? <div className="need">{c.problem}</div> : <>
+        <p>Deletes <b className="mono">{c.path}</b> ({fmtBytes(c.size)}) for good.</p>
+        {c.pipelines.length > 0 && <div className="need mt">⚠ these pipelines use this model in their ModernBERT stage and stop working without it: <b>{c.pipelines.join(", ")}</b></div>}
+        {c.flows.length > 0 && <div className="note mt">In {c.flows.map((f) => f.flow).join(", ")}: its box {c.flows.some((f) => f.made_by.length) ? `shows it as not made yet (▶ Run flow makes it again with ${[...new Set(c.flows.flatMap((f) => f.made_by))].join(", ")})` : "shows it as missing"}.</div>}</>}
+    </Modal>)).catch((e) => toast(e.message, "err"));
   const relink = (a: Artifact) => {
     let bert = "";
     const berts = (cat || []).filter((b) => b.kind === "bert" && b.exists !== false);
@@ -229,7 +239,8 @@ export function LibraryPage() {
                   {VIEWABLE.includes(a.kind) && a.exists !== false && <><button className="btn small" title="look at its notes and labels" onClick={() => setModal(
                     <DataViewer kind={a.kind} refName={a.ref} source={a.source} onClose={() => setModal(null)} />)}>View</button>{" "}</>}
                     {a.kind === "pipeline" && (a.origin === "library" || a.source === "app") && <><button className="btn small" title="point its ModernBERT stage at a model here (after copying a pipeline from another machine)" onClick={() => relink(a)}>Relink</button>{" "}</>}
-                    {a.origin === "library" && <button className="btn small danger" onClick={() => remove(a)}>Remove</button>}</td>
+                    {a.origin === "library" && <button className="btn small danger" onClick={() => remove(a)}>Remove</button>}
+                    {a.origin === "app" && a.exists !== false && !["rule_based", "base_pipeline"].includes(a.kind) && <button className="btn small danger" title="delete this file or folder (made by the app)" onClick={() => del(a)}>Delete</button>}</td>
                 </tr>))}</tbody></table>}
         </div>))}
       {modal}

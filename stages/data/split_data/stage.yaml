@@ -14,7 +14,7 @@ fields:
   - {key: existing, label: outputs that exist, type: select, options: [stop, replace],
      option_labels: {stop: "stop (keep them)", replace: replace them}, default: stop,
      help: "a run again writes the parts again only with replace"}
-  - {key: output, label: "save as (empty = <input>_split)", type: text, default: ""}
+  - {key: output, label: "save as (empty = the input's name)", type: text, default: ""}
 blurb: >
   Notes, a CoNLL or a pre-annotation → parts of the same kind, by percentage: train / test (/ dev), or as many as you
   like (A, B, C, D: 25% each); optionally
