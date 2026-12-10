@@ -24,7 +24,7 @@ import { fmtDur, fmtTime, uid, usePoll } from "../util";
 type Mode = "monitor" | "edit";
 interface FlowCtxT {
   defs: Record<string, FlowNode>; derived: Record<string, Derived>; mode: Mode; sel: string | null; cfg: Config | null;
-  missing: (id: string) => string[]; producer: Record<string, string>; askDelete: (id: string) => void;
+  missing: (id: string) => string[]; producer: Record<string, string>; askDelete: (id: string) => void; duplicate: (id: string) => void;
 }
 const FlowCtx = createContext<FlowCtxT>(null as any);
 
@@ -66,6 +66,7 @@ function StageNode({ id }: NodeProps) {
       {badge}
       {(spec?.out || def.stage === "split_data") && <Dots side="out" pill />}
       <span className="xdel nodrag" title="delete" onClick={(e) => { e.stopPropagation(); fx.askDelete(id); }}>✕</span>
+      <span className="xdup nodrag" title="duplicate (Ctrl+D): the same settings and inputs, its own outputs" onClick={(e) => { e.stopPropagation(); fx.duplicate(id); }}>⧉</span>
     </div>
   );
 }
@@ -87,6 +88,7 @@ function DataNode({ id }: NodeProps) {
       <div className="s">{sub}</div>
       <Dots side="out" />
       <span className="xdel nodrag" title="remove" onClick={(e) => { e.stopPropagation(); fx.askDelete(id); }}>✕</span>
+      <span className="xdup nodrag" title="duplicate (Ctrl+D): another box of the same item, to connect it elsewhere" onClick={(e) => { e.stopPropagation(); fx.duplicate(id); }}>⧉</span>
     </div>
   );
 }
@@ -281,7 +283,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
     const items = (cat || []).filter((a) => a.kind === kind && a.exists !== false);
     const first = item || items.find((a) => a.source === "config") || items[0];
     const there = item && Object.values(defs).find((d) => d.type === "data" && d.kind === kind && d.ref === item.ref && d.source === item.source);
-    if (there) { setSel(there.id); toast(`${item.ref} is already in this flow: connect that box`); return; }
+    if (there) { setSel(there.id); toast(`${item.ref} is already in this flow: connect that box, or ⧉ duplicate it for another place`); return; }
     pushHist();
     const id = uid("d");
     setDefs((d) => ({ ...d, [id]: { id, x: 0, y: 0, type: "data", kind, source: first?.source || "config", ref: first?.ref || "" } }));
@@ -516,6 +518,49 @@ function FlowEditor({ edit }: { edit: boolean }) {
         <div className="note mt">Files on disk are never deleted: runs/, models/ and data/ stay as they are. Save to keep the change.</div>
       </Modal>);
   };
+  /** a copy of a box. Data / model: another box of the same item (to feed more stages without long lines), made by the same stage
+   *  if a stage makes it. Stage: its settings and its inputs (with their roles), a name of its own, and its own output names
+   *  (<save as>_copy, _copy2 ...: two stages never write the same file); its outputs are new boxes */
+  const duplicate = (id: string) => {
+    const cur = S.current, n = cur.defs[id], pos = cur.nodes.find((x) => x.id === id)?.position;
+    if (!n || !pos || mode !== "edit") return;
+    pushHist();
+    const nd: Record<string, FlowNode> = {}, nn: Node[] = [], ne: Edge[] = [], nid = uid(n.type === "stage" ? "s" : "d");
+    if (n.type === "data") {
+      nd[nid] = { ...structuredClone(n), id: nid };
+      nn.push({ id: nid, type: "data", position: { x: pos.x + 30, y: pos.y + 90 }, data: {} });
+      const maker = producer[id];
+      if (maker) ne.push(toEdge({ from: maker, to: nid }));
+      toast(`another box of ${n.ref}${maker ? `, made by ${cur.defs[maker]?.name}` : ""}: connect it where you need it · Save to keep it`);
+    } else {
+      const names = new Set(Object.values(cur.defs).map((d) => d.name)), taken = new Set([...Object.values(cur.defs).map((d) => d.ref), ...(cat || []).map((a) => a.ref)]);
+      let name = `${n.name} copy`;
+      for (let i = 2; names.has(name); i++) name = `${n.name} copy ${i}`;
+      const params = structuredClone(n.params || {}), spec = cfg?.stages[n.stage!];
+      const outs = cur.edges.filter((e) => e.source === id && cur.defs[e.target]?.type === "data").map((e) => cur.defs[e.target]);
+      if (params.output) {                                     // its own output name: none of its files is in use already
+        const base = String(params.output);
+        const clash = (o: string) => taken.has(o) || [...taken].some((t) => t && t.startsWith(`${o}_`));
+        let o = `${base}_copy`;
+        for (let i = 2; clash(o); i++) o = `${base}_copy${i}`;
+        params.output = o;
+      }
+      nd[nid] = { ...structuredClone(n), id: nid, name, params };
+      nn.push({ id: nid, type: "stage", position: { x: pos.x, y: pos.y + 140 }, data: {} });
+      cur.edges.filter((e) => e.target === id).forEach((e) => ne.push(toEdge({ from: e.source, to: nid, role: (e.data as any)?.role })));
+      // its outputs: Prediction and Data splitter get theirs from "save as" (as a new stage does); others one new box
+      if (spec?.out && n.stage !== "prediction" && n.stage !== "split_data" && outs.length) {
+        const oid = uid("d"), o0 = outs[0], at = cur.nodes.find((x) => x.id === o0.id)?.position || { x: pos.x + 220, y: pos.y };
+        nd[oid] = { ...structuredClone(o0), id: oid, ref: String(params.output || `${o0.ref}_copy`) };
+        delete nd[oid].label_map;
+        nn.push({ id: oid, type: "data", position: { x: at.x, y: at.y + 140 }, data: {} });
+        ne.push(toEdge({ from: nid, to: oid }));
+      }
+      toast(`duplicated ${n.name} as "${name}"${params.output ? `, saves as ${params.output}` : ""} · Save to keep it`);
+    }
+    setDefs((d) => ({ ...d, ...nd })); setNodes((x) => [...x, ...nn]); setEdges((x) => [...x, ...ne]);
+    setSel(nid); setDirty(true);
+  };
   const autoLayout = () => {
     pushHist();
     const depth: Record<string, number> = {};
@@ -615,6 +660,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
         if (se.length) { pushHist(); setEdges((es) => es.filter((x) => !x.selected)); setDirty(true); return; }
         if (sel) askDelete(sel);
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d" && sel) { e.preventDefault(); duplicate(sel); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -638,7 +684,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
     };
   }), [edges, derived, sel, byId]);
   const stageIds = Object.values(defs).filter((d) => d.type === "stage").map((d) => d.id);
-  const fx: FlowCtxT = { defs, derived, mode, sel, cfg, missing, producer, askDelete };
+  const fx: FlowCtxT = { defs, derived, mode, sel, cfg, missing, producer, askDelete, duplicate };
   const count = (st: string) => stageIds.filter((id) => stageStatus(fx, id) === st).length;
 
   // the inspector's width: drag its left edge (300 px to 60 % of the window), remembered; double-click = the default
@@ -930,6 +976,7 @@ function Inspector(p: InspProps) {
         <div className="sec acts">
           <SaveEdit p={p} />
           {VIEWABLE.includes(n.kind!) && n.ref && d.exists && <button className="btn primary" onClick={() => setViewing({ kind: n.kind!, ref: n.ref!, source: n.source || "config" })}>View data</button>}
+          {edit && <button className="btn" title="another box of the same item (Ctrl+D)" onClick={() => fx.duplicate(sel)}>⧉ Duplicate</button>}
           {edit && <button className="btn danger" onClick={() => fx.askDelete(sel)}>Remove from flow</button>}
         </div>
         {viewing && <DataViewer kind={viewing.kind} refName={viewing.ref} source={viewing.source} onClose={() => setViewing(null)} />}
@@ -1028,6 +1075,7 @@ function Inspector(p: InspProps) {
           <button className={`btn ${st === "stopped" && n.stage === "prediction" ? "primary" : ""}`} disabled={!!miss.length || p.dirty || !!p.runner}
             title={p.dirty ? "save first" : miss.length ? "needs input" : p.runner ? "the whole flow is running" : ""} onClick={() => p.runStage(sel)}>
             {st === "stopped" && n.stage === "prediction" ? "▶ Resume" : st === "done" || st === "failed" || st === "stopped" ? "▶ Run again" : "▶ Run this stage"}</button>)}
+        {edit && <button className="btn" title="the same settings and inputs, its own name and outputs (Ctrl+D)" onClick={() => fx.duplicate(sel)}>⧉ Duplicate</button>}
         {edit && <button className="btn danger" onClick={() => fx.askDelete(sel)}>Delete stage</button>}
       </div>
       {!edit && d.job && st !== "run" && <StageReport stage={n.stage!} job={d.job} status={st} />}

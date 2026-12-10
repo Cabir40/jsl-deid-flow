@@ -225,6 +225,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .nbadge.green { background: #12332a; color: var(--green); border-color: #1f4a37; }
 .xdel { position: absolute; right: 6px; top: 5px; width: 16px; height: 16px; border-radius: 4px; font: 11px/16px var(--mono); text-align: center; color: var(--dim); display: none; cursor: pointer; }
 .editing .fnode:hover .xdel { display: block; } .xdel:hover { background: #3b1715; color: var(--red); }
+.xdup { position: absolute; right: 24px; top: 5px; width: 16px; height: 16px; border-radius: 4px; font: 12px/16px var(--mono); text-align: center; color: var(--dim); display: none; cursor: pointer; }
+.editing .fnode:hover .xdup { display: block; } .xdup:hover { background: #17283b; color: var(--blue); }
 .react-flow__handle { width: 10px; height: 10px; background: var(--bg); border: 1.5px solid #6b7a90; }
 .react-flow__handle:hover { background: var(--blue); border-color: var(--blue); }
 .monitor .react-flow__handle { opacity: 0; pointer-events: none; }
