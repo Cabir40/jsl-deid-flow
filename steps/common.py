@@ -24,6 +24,7 @@ def load_job():
     ap.add_argument("--job", required=True)
     job = Path(ap.parse_args().job)
     info = json.loads((job / "job.json").read_text())
+    os.environ["DEIDFLOW_JOB_DIR"] = str(job.resolve())      # start_spark reads the log when Spark cannot start
     threading.Thread(target=monitor, args=(job,), daemon=True).start()
     return job, info["params"], C.load(info["config"])
 
@@ -86,7 +87,13 @@ def start_spark(cfg: dict, override: dict | None = None):
         print("Spark: the session already running in this Python process (started by an earlier stage)", flush=True)
         return active
     import fcntl
+    import shutil
     import sparknlp_jsl
+    java = Path(os.environ["JAVA_HOME"]) / "bin" / "java" if os.environ.get("JAVA_HOME") else shutil.which("java")
+    if not java or not Path(java).exists():
+        raise SystemExit("Error: no Java for Spark" + (f" (JAVA_HOME={os.environ['JAVA_HOME']} has no bin/java)" if os.environ.get("JAVA_HOME") else
+                         " (no java on the PATH, no JAVA_HOME)") + f": install Java 11 in the app's environment ({sys.prefix}): "
+                         "conda install -c conda-forge openjdk=11, then start the app again from that environment")
     params = {**C.spark_params(cfg), **(override or {})}
     # one Spark start at a time: the first start on a machine downloads Spark NLP's jars into the shared Ivy cache, and
     # two jobs doing that at once corrupt it (the JVM then exits); later starts only wait a few seconds
@@ -96,6 +103,10 @@ def start_spark(cfg: dict, override: dict | None = None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             spark = sparknlp_jsl.start(keys["SECRET"], params=dict(params))
+        except Exception as e:                                # noqa: BLE001
+            if "JAVA_GATEWAY_EXITED" in str(e):
+                raise SystemExit(_why_no_spark(java)) from e
+            raise
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
     spark.sparkContext.setLogLevel("ERROR")
@@ -108,6 +119,21 @@ def start_spark(cfg: dict, override: dict | None = None):
     if extra:
         print("Spark params from config:", ", ".join(f"{k}={conf.get(k)}" for k in extra), flush=True)
     return spark
+
+
+def _why_no_spark(java) -> str:
+    """Spark's JVM ended at the start: the reason it printed in the job's log (above), in one line"""
+    log = Path(os.environ.get("DEIDFLOW_JOB_DIR") or ".") / "log.txt"
+    lines = log.read_text(errors="replace").splitlines() if log.exists() else []
+    hit = lambda *ks: next((l.strip() for l in lines if any(k in l for k in ks)), "")   # noqa: E731
+    net = hit("Server access error")
+    if net or hit("unresolved dependency"):
+        why = net.split("(", 1)[-1].rstrip(")") if net else "not found"
+        return ("Error: Spark could not download its jar files (Spark NLP, from Maven) into cache/ivy2: " + why[:300]
+                + ". This machine needs to reach https://repo1.maven.org; behind a company proxy or certificate, Java has to trust it "
+                "(JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=<your system's Java cacerts>; see the README). The full log has the details")
+    return (f"Error: Spark's Java process ({java}) ended at the start: see the lines above in the log (full log). Common causes: "
+            "too little free memory for spark.driver_memory in config.yaml, or another Java than 11")
 
 
 def run(cmd: list) -> None:

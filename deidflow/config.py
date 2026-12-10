@@ -145,10 +145,36 @@ def repartition(cfg: dict) -> int:
     return 2 * (os.cpu_count() or 2) if v in ("auto", "0", "None", "") else int(v)
 
 
+def ram_gb() -> float:
+    """the RAM this app may use: the machine's, or a container's memory limit when lower"""
+    import psutil
+    total = psutil.virtual_memory().total
+    for f in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            v = Path(f).read_text().strip()
+            if v.isdigit() and 0 < int(v) < total:
+                total = int(v)
+            break
+        except OSError:
+            continue
+    return total / 2**30
+
+
+def driver_memory(cfg: dict) -> str:
+    """spark.driver_memory: auto (half of the RAM: the rest is for Spark's Python workers, e.g. ModernBERT, and the machine),
+    a share of the RAM (80%), or a size (200G)"""
+    v = str((cfg.get("spark") or {}).get("driver_memory") or "auto").strip()
+    try:
+        share = 50.0 if v.lower() == "auto" else float(v[:-1]) if v.endswith("%") else None
+    except ValueError:                                       # "abc%": auto
+        share = 50.0
+    return f"{max(2, int(ram_gb() * share / 100))}G" if share is not None else v
+
+
 def spark_params(cfg: dict) -> dict:
     """everything passed to sparknlp_jsl.start: driver memory, master, ONNX threads, then spark.params (wins)"""
     sp = cfg.get("spark", {})
-    return {"spark.driver.memory": str(sp.get("driver_memory", "12G")),
+    return {"spark.driver.memory": driver_memory(cfg),
             "spark.master": str(sp.get("master", "local[*]")),
             "spark.jsl.settings.onnx.intraOpNumThreads": onnx_threads(cfg),
             **{k: str(v) for k, v in (sp.get("params") or {}).items()}}

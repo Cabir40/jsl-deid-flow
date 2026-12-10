@@ -47,8 +47,9 @@ def problems(d) -> list[str]:
     if not isinstance(sp, dict):
         out.append("spark: must be a mapping")
         sp = {}
-    if sp.get("driver_memory") not in (None, "") and not MEM_RE.match(str(sp["driver_memory"])):
-        out.append(f"spark.driver_memory: {sp['driver_memory']!r} is not a size like 12G or 16000M")
+    dm = str(sp.get("driver_memory") or "").strip()
+    if dm and dm.lower() != "auto" and not MEM_RE.match(dm) and not re.fullmatch(r"(100|[1-9]\d?)(\.\d+)?%", dm):
+        out.append(f"spark.driver_memory: {dm!r}: auto, a share of the RAM like 80%, or a size like 200G or 16000M")
     rep = sp.get("repartition")
     if rep not in (None, "", "auto") and not re.fullmatch(r"\d+", str(rep)):
         out.append(f"spark.repartition: auto or a number, not {rep!r}")

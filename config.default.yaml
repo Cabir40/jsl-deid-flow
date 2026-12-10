@@ -13,7 +13,7 @@ python: ""                      # "" = the app's own Python (the Docker image's)
 license: secrets/license.json   # Spark NLP for Healthcare licence JSON: upload it on the Config page
 
 spark:                          # every Spark job (pre-annotation, teacher, CoNLL masking in audits)
-  driver_memory: 12G            # keep below the machine's RAM (the Python workers need RAM too)
+  driver_memory: auto           # auto = half of the RAM (the rest: Spark's Python workers, e.g. ModernBERT); or 80%, or a size: 200G
   # master: local[*]            # Spark tasks at once: local[*] = one per CPU
   repartition: auto             # Spark partitions per pre-annotation batch; auto = 2 x CPUs
   params:

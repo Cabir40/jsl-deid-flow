@@ -9,7 +9,7 @@ interface F { path: string[]; label: string; type: Kind; help?: string; eff?: (c
 
 const SETTINGS: { title: string; note?: string; fields: F[] }[] = [
   { title: "Spark", note: "every Spark job: pre-annotation, teacher, CoNLL masking in audits", fields: [
-    { path: ["spark", "driver_memory"], label: "driver memory", type: "text", ph: "12G", help: "keep well below the machine's RAM: Spark's Python workers need RAM too", eff: (c) => c.spark["spark.driver.memory"] },
+    { path: ["spark", "driver_memory"], label: "driver memory", type: "text", ph: "auto", help: "auto = half of the RAM; or a share (80%) or a size (200G). Keep room for Spark's Python workers (ModernBERT): one per CPU", eff: (c) => c.spark["spark.driver.memory"] },
     { path: ["spark", "master"], label: "master", type: "text", ph: "local[*]", help: "local[*] = one task per CPU; local[4] = 4 at once (less RAM)", eff: (c) => c.spark["spark.master"] },
     { path: ["spark", "repartition"], label: "partitions per batch", type: "auto", ph: "auto", help: "pre-annotation; auto = 2 × CPUs", eff: (c) => c.repartition },
   ] },

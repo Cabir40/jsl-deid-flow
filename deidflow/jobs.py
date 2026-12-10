@@ -21,6 +21,10 @@ NOISE = re.compile(r"^\[progress\]|\d+%\||it/s\]|s/it\]|^\s*(\x1b)?\[A\s*$|^Load
                    r"^\s*\{'(eval_|loss|train_|grad_norm|learning_rate)|\[Stage|^\s*\[ [/|\\—-] \]|^\s*[|:-]{2}|^\t|^:: |^\s*\||WARN|Ivy Default|confs: |artifacts copied|"
                    r"^Setting default log level|^To adjust logging level|^\s*-{5,}")
 
+# never hidden, even when they look like noise: why Spark could not start (its jar download, Java)
+KEEP = re.compile(r"UNRESOLVED|unresolved dependency|Server access error|PKIX|SSLHandshake|certificat|Connection (refused|timed out)|"
+                  r"UnknownHost|JAVA_HOME|java: (command )?not found|Exception in thread", re.I)
+
 
 def start(cfg: dict, step: str, params: dict, label: str = "") -> Path:
     runs = Path(cfg["runs_dir"]); runs.mkdir(parents=True, exist_ok=True)
@@ -115,7 +119,7 @@ def tail(job: Path, n: int = 60) -> str:
     if not log.exists():
         return ""
     lines = [l for l in log.read_text(errors="replace").replace("\r", "\n").splitlines()
-             if l.strip() and not NOISE.search(l)]               # Spark progress bars, dependency tables, JVM warnings
+             if l.strip() and (not NOISE.search(l) or KEEP.search(l))]               # Spark progress bars, dependency tables, JVM warnings
     return "\n".join(lines[-n:])
 
 
