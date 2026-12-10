@@ -16,9 +16,10 @@ TYPES = [("multitask", re.compile(r"^zeroshot_multitask"), "zero-shot multitask"
          ("bert_ner", re.compile(r"^bert_token_classifier_ner"), "BERT NER"),
          ("ner", re.compile(r"^ner_"), "clinical NER"),
          ("hub_regex", re.compile(r"^(email|url|ip|date)_matcher$"), "regex matcher"),        # ready rule models: the text alone
+         ("hub_stage", re.compile(r"^clinical_deidentification_[a-z0-9_]+:[A-Za-z0-9_]+$"), "stage of a JSL pipeline"),   # <pipeline>:<its output column>
          ("hub_rules", re.compile(r"^[a-z0-9_]+_(matcher|parser)$"), "rule model")]            # contextual parsers, text matchers: + tokens
-RULES = ("hub_regex", "hub_rules")
-REF_RE = re.compile(r"^[A-Za-z0-9_.-]{3,200}$")
+RULES = ("hub_regex", "hub_rules", "hub_stage")
+REF_RE = re.compile(r"^[A-Za-z0-9_.:-]{3,200}$")
 
 
 def type_of(name: str) -> tuple[str, str] | None:

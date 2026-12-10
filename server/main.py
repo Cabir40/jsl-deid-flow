@@ -35,6 +35,7 @@ from . import pipelines as PL  # noqa: E402
 
 C.ensure_layout(C.load())                                # models/ + data/ folders; the repo's rule sets
 from . import jobinfo as JI  # noqa: E402
+from . import jobedit as JE  # noqa: E402
 from . import labels as LBL  # noqa: E402
 from . import notebook as NBK  # noqa: E402
 from . import rename as RN  # noqa: E402
@@ -138,6 +139,29 @@ def stop_job(name: str):
     return JI.summary(c, job)
 
 
+@app.post("/api/jobs/{name}/pin")
+def pin_job(name: str, body: dict = Body(...)):
+    """{on}: a favourite or not"""
+    try:
+        return JE.pin(cfg(), name, bool(body.get("on")))
+    except FileNotFoundError as e:
+        bad(e, 404)
+
+
+@app.post("/api/jobs/delete")
+def delete_jobs(body: dict = Body(...)):
+    """{names, check}: delete the jobs' folders (log, report, working files; never what they made); check: only tell what it would do"""
+    names = [str(n) for n in body.get("names") or []]
+    if not names:
+        bad(ValueError("names: which jobs"))
+    try:
+        return {"jobs": JE.check(cfg(), names)} if body.get("check") else JE.delete(cfg(), names)
+    except FileNotFoundError as e:
+        bad(FileNotFoundError(f"no job {e}"), 404)
+    except ValueError as e:
+        bad(e)
+
+
 @app.post("/api/stages/{stage}/start")
 def start_stage(stage: str, body: dict = Body(...)):
     """stage pages: {inputs: {key: [catalog id, ...]}, params: {...}}"""
@@ -204,24 +228,50 @@ def job_report(name: str, offset: int = 0, limit: int = Query(300, le=5000)):
     return {"columns": cols, "total": len(rows), "rows": rows[offset:offset + limit]}
 
 
+def _eval(c: dict, job: Path) -> dict | None:
+    from . import evalscore
+    return evalscore.load(job / "eval", C.place(c, "preannotation", make=False))
+
+
 @app.get("/api/jobs/{name}/eval")
-def eval_report(name: str):
-    """an evaluation job: eval/summary.json (scores per dataset and label, raw label counts, settings)"""
-    import json as _json
+def eval_report(name: str, level: str = "token", o: bool = False, bio: bool = False):
+    """an evaluation job: eval/summary.json (scores per dataset and label, raw label counts, settings), at token or chunk level;
+    tokens: with or without the label O in the metrics, with or without the B- / I- tags (evalscore.as_view)"""
+    from . import evalscore
     c = cfg()
     try:
         job = JI.job_dir(c, name)
     except FileNotFoundError as e:
         bad(e, 404)
-    f = job / "eval" / "summary.json"
-    return _json.loads(f.read_text()) if f.exists() else {"datasets": [], "pending": True}
+    d = _eval(c, job) or {"datasets": [], "pending": True}
+    if any(not x.get("token") for x in d["datasets"]):       # an old report that could not be counted again
+        level = "chunk"
+    d = {**d, "level": level, "datasets": [evalscore.as_view(x, level, o, bio) for x in d["datasets"]]}
+    for x in d["datasets"]:                                  # a pre-annotation's labels are a pipeline's, not hand-checked: whose
+        if x["kind"] == "preannotation" and x.get("path"):
+            x["truth_by"] = _made_by(c, Path(x["path"]))
+    return d
+
+
+def _made_by(c: dict, out: Path) -> str | None:
+    """the pipeline that predicted a pre-annotation: its _source.json, else the Prediction job that has it as an output"""
+    import json as _json
+    f = out / "_source.json"
+    if f.exists():
+        return _json.loads(f.read_text()).get("name")
+    name = out.name.removesuffix(".parquet")
+    for job in J.all_jobs(c, "prediction")[:300]:
+        p = J.info(job).get("params") or {}
+        for pk in p.get("pipelines") or [p.get("pipeline") or {}]:
+            if isinstance(pk, dict) and name in S.prediction_job_outputs(p, pk.get("name") if p.get("pipelines") else None):
+                return pk.get("name")
+    return None
 
 
 def _eval_file(name: str, k: int, suffix: str) -> Path:
-    import json as _json
-    job = JI.job_dir(cfg(), name)
-    f = job / "eval" / "summary.json"
-    ds = next((d for d in (_json.loads(f.read_text())["datasets"] if f.exists() else []) if d["k"] == k), None)
+    c = cfg()
+    job = JI.job_dir(c, name)
+    ds = next((d for d in (_eval(c, job) or {}).get("datasets", []) if d["k"] == k), None)
     if ds is None or not (job / "eval" / f"{ds['stem']}{suffix}").exists():
         raise FileNotFoundError(f"{name}: no dataset {k}")
     return job / "eval" / f"{ds['stem']}{suffix}"
@@ -230,7 +280,7 @@ def _eval_file(name: str, k: int, suffix: str) -> Path:
 @app.get("/api/jobs/{name}/eval/{k}/errors")
 def eval_errors(name: str, k: int, status: str = "", label: str = "", q: str = "", offset: int = 0,
                 limit: int = Query(200, le=2000)):
-    """an evaluation's error list for one dataset (missed / fp / wrong, with the text around it), filtered"""
+    """an evaluation's error list for one dataset (missed / partial / fp / wrong, with the text around it), filtered"""
     import json as _json
     try:
         rows = _json.loads(_eval_file(name, k, "_errors.json").read_text())
@@ -259,20 +309,47 @@ def eval_errors_csv(name: str, k: int):
     return FileResponse(f, filename=f"{name}_{f.name}", media_type="text/csv")
 
 
-@app.get("/api/jobs/{name}/eval.xlsx")
-def eval_xlsx(name: str):
-    """the evaluation report as an Excel workbook (scores, per label, confusion matrices, raw labels, settings; no note text)"""
-    import json as _json
-    from fastapi.responses import Response
-    from . import evalxlsx
+@app.get("/api/jobs/{name}/eval/{k}/tokens.csv")
+def eval_tokens_csv(name: str, k: int):
+    """every token of one dataset with its ground-truth and predicted label (04.4's merged_df; begin / end inclusive, labels
+    before the map), B- / I- tags in their own columns"""
+    import csv as _csv
+    import io
+    from fastapi.responses import StreamingResponse
+    from . import evalscore
     try:
-        job = JI.job_dir(cfg(), name)
+        f = _eval_file(name, k, "_notes.jsonl")
     except FileNotFoundError as e:
         bad(e, 404)
-    f = job / "eval" / "summary.json"
-    if not f.exists():
+    plain = lambda t: t[2:] if t[:2] in ("B-", "I-") else t   # noqa: E731
+
+    def lines():
+        buf = io.StringIO()
+        w = _csv.writer(buf)
+        w.writerow(["doc_id", "begin", "end", "token", "gt_label", "pred_label", "ner_source", "gt_tag", "pred_tag"])
+        for n in evalscore.saved_notes(f):
+            w.writerows((n["doc_id"], a, b - 1, n["text"][a:b], plain(g), plain(p), s, g, p) for a, b, g, p, s in (evalscore.token_rows(n) if n["tokens"] else []))
+            yield buf.getvalue()
+            buf.seek(0); buf.truncate()
+        yield buf.getvalue()
+    return StreamingResponse(lines(), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{name}_{f.name.removesuffix("_notes.jsonl")}_tokens.csv"'})
+
+
+@app.get("/api/jobs/{name}/eval.xlsx")
+def eval_xlsx(name: str, o: bool = False, bio: bool = False):
+    """the evaluation report as an Excel workbook (scores, per label, confusion matrices, raw labels, settings; no note text)"""
+    from fastapi.responses import Response
+    from . import evalxlsx
+    c = cfg()
+    try:
+        job = JI.job_dir(c, name)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    d = _eval(c, job)
+    if not d:
         bad(f"{name}: no evaluation yet", 404)
-    return Response(evalxlsx.workbook(_json.loads(f.read_text()), name),
+    return Response(evalxlsx.workbook(d, name, o, bio),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f'attachment; filename="{name}_eval.xlsx"'})
 
@@ -632,6 +709,35 @@ def pipelines_list():
     return {"pipelines": PL.listing(cfg()), "home": str(PL.home())}
 
 
+@app.get("/api/pipeline-templates")
+def pipeline_templates():
+    return {"templates": PL.templates()}
+
+
+@app.post("/api/pipeline-templates")
+def pipeline_template_save(body: dict = Body(...)):
+    """{label, description, example, stages, replace}, or {label, description, from: a saved pipeline}"""
+    c = cfg()
+    try:
+        if body.get("from"):
+            d = PL.get(c, str(body["from"]))
+            body = {**body, "stages": d["stages"], "example": d["example"]}
+        return PL.save_template(c, body)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+
+
+@app.delete("/api/pipeline-templates/{key}")
+def pipeline_template_delete(key: str):
+    try:
+        PL.delete_template(key)
+        return {"deleted": key}
+    except FileNotFoundError as e:
+        bad(e, 404)
+
+
 @app.post("/api/pipelines/build")
 def pipelines_build(body: dict = Body(...)):
     """{names}: one -> its build job; several -> one job that builds them one after another"""
@@ -730,16 +836,16 @@ def pipelines_part(name: str, n: int, what: str):
     try:
         p = PB.params(c, name)
         s = p["stages"][n - 1] if 0 < n <= len(p["stages"]) else {}
-        m = PB.model_of(p, s)
-        if not m or what not in ("config", "model"):
+        m, own = PB.model_of(p, s), (s.get("args") or {}).get("model")      # own: an annotator by its Models Hub name
+        if not (m or (own and what == "model")) or what not in ("config", "model"):
             raise FileNotFoundError("no such file")
-        ref = s["model"]["ref"]
+        ref = s["model"]["ref"] if m else own
         if what == "config":
             f = PB.config_file(m["rules"]) if m.get("rules") else None
             if not f:
                 raise FileNotFoundError(f"{ref} has no rule file")
             return Response(f[1], media_type="text/plain; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{ref}_{f[0]}"'})
-        d = PB.model_folder(c, s, m)
+        d = PB.model_folder(c, s, m) if m else PB.hub_folder(c, own)
         if not d:
             raise FileNotFoundError(f"the model of {ref} is not on this machine yet: build the pipeline first")
         return _zip(f"{ref}_model", [(str(f.relative_to(d)), f) for f in sorted(d.rglob("*")) if f.is_file()], f"{ref}_model.zip")

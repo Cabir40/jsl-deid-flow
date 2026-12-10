@@ -1,0 +1,91 @@
+# Lists of stages to start a custom pipeline from. hub: the Models Hub models it uses, name in the app -> Models Hub name (added to the
+# app when the template is used); <JSL pipeline>:<column> = that stage of a JSL pipeline, for models the hub does not have on their own.
+- key: clinical_ner
+  label: Clinical NER
+  description: "Problems, tests and treatments with ner_clinical: the basic Spark NLP for Healthcare NER pipeline"
+  example: >-
+    A 52-year-old woman with type 2 diabetes mellitus and hypertension presented with chest pain and shortness of breath. An ECG and a
+    chest X-ray were normal, troponin was negative. She was started on aspirin 81 mg daily and metoprolol, and metformin was continued.
+  stages:
+    - {type: DocumentAssembler, out: document}
+    - {type: SentenceDetector, in: {text: document}, out: sentence}
+    - {type: Tokenizer, in: {text: sentence}, out: token}
+    - {type: WordEmbeddingsModel, in: {text: sentence, token: token}, out: embeddings, set: {model: embeddings_clinical}}
+    - {type: MedicalNerModel, in: {text: sentence, token: token, embeddings: embeddings}, out: ner, set: {model: ner_clinical}}
+    - {type: NerConverterInternal, in: {text: sentence, token: token, tags: ner}, out: ner_chunk}
+
+- key: deid_optimized_v2
+  label: JSL de-id · optimized v2
+  description: "The stages of clinical_deidentification_docwise_benchmark_optimized_v2: 4 NER models + 21 rule models, to change as you like"
+  hub:
+    icd10_parser: icd10_parser
+    ssn_parser: ssn_parser
+    account_parser: account_parser
+    dln_parser: dln_parser
+    plate_parser: plate_parser
+    vin_parser: vin_parser
+    license_parser: license_parser
+    age_parser: age_parser
+    optimized_v2_age_matcher: clinical_deidentification_docwise_benchmark_optimized_v2:entity_age_matcher
+    optimized_v2_date: clinical_deidentification_docwise_benchmark_optimized_v2:entity_date
+    phone_parser: phone_parser
+    optimized_v2_medicalrecord: clinical_deidentification_docwise_benchmark_optimized_v2:entity_medicalrecord
+    email_matcher: email_matcher
+    url_matcher: url_matcher
+    optimized_v2_ip: clinical_deidentification_docwise_benchmark_optimized_v2:entity_ip_address
+    zip_parser: zip_parser
+    state_matcher: state_matcher
+    optimized_v2_city: clinical_deidentification_docwise_benchmark_optimized_v2:entity_city
+    country_matcher: country_matcher
+    optimized_v2_cpt: clinical_deidentification_docwise_benchmark_optimized_v2:entity_cpt_code
+    specimen_parser: specimen_parser
+  stages:
+    - {type: DocumentAssembler, out: document}
+    - {type: InternalDocumentSplitter, in: {text: document}, out: splitter, set: {splitMode: recursive, chunkSize: 512, chunkOverlap: 40}}
+    - {type: Tokenizer, in: {text: splitter}, out: token}
+    - {type: Tokenizer, in: {text: document}, out: token_doc}
+    - {type: WordEmbeddingsModel, in: {text: splitter, token: token}, out: embeddings, set: {model: embeddings_clinical}}
+    - {type: MedicalNerModel, in: {text: splitter, token: token, embeddings: embeddings}, out: ner_deid_name_augmented, set: {model: ner_deid_name_multilingual_clinical_langtest, lang: xx}}
+    - {type: NerConverterInternal, in: {text: splitter, token: token, tags: ner_deid_name_augmented}, out: ner_chunk_name_augmented_docwise}
+    - {type: MedicalNerModel, in: {text: splitter, token: token, embeddings: embeddings}, out: ner_deid_docwise_subentity, set: {model: ner_deid_subentity_docwise}}
+    - {type: NerConverterInternal, in: {text: splitter, token: token, tags: ner_deid_docwise_subentity}, out: ner_chunk_subentity_docwise, set: {threshold: 0.6, blackList: "DEVICE, EMAIL, FAX, HEALTHPLAN"}}
+    - {type: MedicalNerModel, in: {text: splitter, token: token, embeddings: embeddings}, out: ner_clinical_large, set: {model: ner_clinical_large}}
+    - {type: NerConverterInternal, in: {text: splitter, token: token, tags: ner_clinical_large}, out: ner_chunk_clinical_large}
+    - {type: MedicalNerModel, in: {text: splitter, token: token, embeddings: embeddings}, out: ner_deid_generic_docwise_merged_conll, set: {model: ner_deid_subentity_augmented_docwise}}
+    - {type: NerConverterInternal, in: {text: splitter, token: token, tags: ner_deid_generic_docwise_merged_conll}, out: ner_chunk_merged_docwise, set: {threshold: 0.6, blackList: "AGE, ORGANIZATION, PHONE, DATE", replaceLabels: "LOCATION_OTHER: LOCATION"}}
+    - {type: ChunkMergeModel, in: {chunks: [ner_chunk_subentity_docwise, ner_chunk_merged_docwise, ner_chunk_name_augmented_docwise, ner_chunk_clinical_large]}, out: deid_merged_ner_chunk, set: {priority: confidence}, more: "entitiesConfidence: {'USERNAME': 0.9}"}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_icd10, model: {kind: pretrained, ref: icd10_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_ssn, model: {kind: pretrained, ref: ssn_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_account, model: {kind: pretrained, ref: account_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_dln, model: {kind: pretrained, ref: dln_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_plate, model: {kind: pretrained, ref: plate_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_vin, model: {kind: pretrained, ref: vin_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_license, model: {kind: pretrained, ref: license_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_age, model: {kind: pretrained, ref: age_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_age_matcher, model: {kind: pretrained, ref: optimized_v2_age_matcher, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_date, model: {kind: pretrained, ref: optimized_v2_date, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_phone, model: {kind: pretrained, ref: phone_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_medicalrecord, model: {kind: pretrained, ref: optimized_v2_medicalrecord, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_email, model: {kind: pretrained, ref: email_matcher, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_url, model: {kind: pretrained, ref: url_matcher, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_ip_address, model: {kind: pretrained, ref: optimized_v2_ip, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_zip, model: {kind: pretrained, ref: zip_parser, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_state, model: {kind: pretrained, ref: state_matcher, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_city, model: {kind: pretrained, ref: optimized_v2_city, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_country, model: {kind: pretrained, ref: country_matcher, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_cpt_code, model: {kind: pretrained, ref: optimized_v2_cpt, source: config}}
+    - {type: rules, in: {text: document, token: token_doc}, out: entity_specimen, model: {kind: pretrained, ref: specimen_parser, source: config}}
+    - type: ChunkMergeModel
+      in: {chunks: [entity_cpt_code, entity_icd10, entity_email, entity_ip_address, entity_age, entity_age_matcher, entity_medicalrecord, entity_ssn, entity_account, entity_vin, entity_date, entity_phone,
+                    entity_state, entity_zip, entity_plate, entity_dln, entity_license, entity_url, entity_specimen]}
+      out: deid_merged_ner_rulebased
+      set: {priority: longer}
+      more: "orderingFeatures: ['ChunkLength', 'ChunkBegin']"
+    - type: ChunkMergeModel
+      in: {chunks: [deid_merged_ner_rulebased, deid_merged_ner_chunk, entity_city, entity_country]}
+      out: ner_chunk_raw
+      set: {priority: longer}
+      more: "chunkPrecedence: field\nchunkPrecedenceValuePrioritization: []"
+    - {type: ChunkMergeModel, in: {chunks: [ner_chunk_raw]}, out: ner_chunk, set: {priority: longer, blackList: "ICD10_CODE, CPT_CODE, PROBLEM, TEST, TREATMENT, DEVICE"}}
+    - {type: LightDeIdentification, in: {text: document, chunk: ner_chunk}, out: masked, set: {mode: mask, maskingPolicy: entity_labels}}
+    - {type: LightDeIdentification, in: {text: document, chunk: ner_chunk}, out: obfuscated, set: {mode: obfuscate, obfuscateDate: true, seed: 40}}

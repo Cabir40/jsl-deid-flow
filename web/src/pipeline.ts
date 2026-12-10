@@ -10,10 +10,10 @@ export const readsOf = (s: PStage) => Object.values(s.in || {}).flatMap(list);
 
 /** what a Models Hub name is, as deidflow/pretrained.py TYPES; null: not a model the app can add */
 export const hubType = (name: string): string | null => /^zeroshot_multitask/.test(name) ? "multitask" : /^zeroshot_ner/.test(name) ? "zero_shot" : /^flashbert_token_classifier_ner/.test(name) ? "flashbert"
-  : /^(bert_token_classifier_ner|ner_)/.test(name) ? "ner" : /^(email|url|ip|date)_matcher$/.test(name) ? "hub_regex" : /^[a-z0-9_]+_(matcher|parser)$/.test(name) ? "hub_rules" : null;
+  : /^(bert_token_classifier_ner|ner_)/.test(name) ? "ner" : /^clinical_deidentification_[a-z0-9_]+:\w+$/.test(name) ? "hub_stage" : /^(email|url|ip|date)_matcher$/.test(name) ? "hub_regex" : /^[a-z0-9_]+_(matcher|parser)$/.test(name) ? "hub_rules" : null;
 /** the Models Hub name behind a pretrained model's name in the app */
 export const hubName = (m: { ref: string; detail?: string }) => (m.detail || "").split(" · ")[0] || m.ref;
-const HUB_RULES = ["hub_regex", "hub_rules"];
+const HUB_RULES = ["hub_regex", "hub_rules", "hub_stage"];
 /** can a stage of this type (ner, rules) use the model: the Models Hub has both kinds */
 export const fits = (c: Config | null, type: string, m: { kind: string; ref: string; detail?: string }) =>
   !!annotators(c)[type]?.kinds?.includes(m.kind) && (m.kind !== "pretrained" || HUB_RULES.includes(hubType(hubName(m)) || "") === (type === "rules"));
@@ -26,6 +26,8 @@ export const modelType = (c: Config | null, m?: { kind: string; ref: string }, c
   if (m?.kind === "rule_based") return d.startsWith("regex") ? "regex" : "rules";
   return (m?.kind === "pretrained" && hubType(hubName(x || m))) || "ner";
 };
+/** it reads a text and its tokens: they have to belong together */
+const both = (t: Annotator) => !!t.reads?.some((r) => r.key === "text") && !!t.reads?.some((r) => r.key === "token");
 /** models that read the text alone, no tokens */
 const TEXT_ONLY = ["bert", "flashbert", "multitask", "regex", "hub_regex"];
 
@@ -57,7 +59,7 @@ export function stageProblems(c: Config | null, stages: PStage[], i: number, cat
       const a = above.find((y) => y.col === x);
       if (!a) out.push(stages.slice(i + 1).some((y) => y.out === x) ? `input ${x} is made further down: move this stage below it` : `input ${x}: no stage makes it`);
       else if (a.type !== r.type) out.push(`input ${x} is a ${a.type} column, not ${r.type}`);
-      else if (t.kinds && r.key === "token" && a.of !== s.in?.text) out.push(`${x} holds the tokens of ${a.of}, not of ${s.in?.text}`);
+      else if (r.key === "token" && both(t) && a.of !== s.in?.text) out.push(`${x} holds the tokens of ${a.of}, not of ${s.in?.text}`);
     }
   }
   if (!/^[A-Za-z_]\w{0,99}$/.test(s.out || "") || s.out === "text") out.push("the output needs a name: letters, digits, _");
@@ -94,7 +96,7 @@ function wire(c: Config | null, stages: PStage[], i: number, s: PStage, mt: stri
       const tok = above.filter((x) => x.type === "token");
       if (!tok.some((x) => x.of === "document") && tok.length) prefer = [tok[tok.length - 1].of, ...prefer];
     }
-    const same = annotators(c)[s.type].kinds && r.key === "token" ? ok.filter((x) => x.of === inp.text) : ok;
+    const same = r.key === "token" && both(annotators(c)[s.type]) ? ok.filter((x) => x.of === inp.text) : ok;
     inp[r.key] = prefer.map((p) => same.find((x) => x.col === p)?.col).find(Boolean) || same[same.length - 1]?.col || "";
   }
   return { ...s, in: inp };
@@ -103,7 +105,7 @@ function wire(c: Config | null, stages: PStage[], i: number, s: PStage, mt: stri
 /** the merger below i that should read a new model's chunks: one that reads the same kind of model, else an empty one, else the first */
 function mergerFor(stages: PStage[], i: number, type: string): number {
   const ms = stages.map((s, k) => ({ s, k })).filter(({ s, k }) => k >= i && s.type === "ChunkMergeModel");
-  const made = (t: string) => new Set(stages.filter((s) => s.type === t).map((s) => s.out));
+  const made = (t: string) => new Set(stages.filter((s) => s.type === t || (t === "ner" && s.type === "NerConverterInternal")).map((s) => s.out));
   const mine = made(type), other = made(type === "ner" ? "rules" : "ner");
   return (ms.find(({ s }) => readsOf(s).some((x) => mine.has(x))) || ms.find(({ s }) => !readsOf(s).length && /rule/.test(s.out) === (type === "rules"))
     || ms.find(({ s }) => !readsOf(s).some((x) => other.has(x))) || ms[0])?.k ?? -1;
@@ -121,8 +123,8 @@ export function insertStage(c: Config | null, stages: PStage[], i: number, type:
   if (set && out.startsWith("masked") && !taken.has("obfuscated")) out = "obfuscated";
   const s = wire(c, stages, i, { type, out, ...(set ? { set } : {}), ...(model ? { model: { kind: model.kind, ref: model.ref, source: model.source } } : {}) }, modelType(c, model, cat));
   const next = [...stages.slice(0, i), s, ...stages.slice(i)];
-  if (!t.kinds) return next;
-  const k = mergerFor(next, i + 1, type);
+  if (!t.kinds && type !== "NerConverterInternal") return next;
+  const k = mergerFor(next, i + 1, type === "rules" ? "rules" : "ner");
   return next.map((x, n) => (n === k ? { ...x, in: { ...x.in, chunks: [...list(x.in?.chunks), out] } } : x));
 }
 
@@ -177,12 +179,12 @@ export function changeModel(c: Config | null, stages: PStage[], i: number, m: Mo
   return next.map((x, k) => (k === i ? { ...wire(c, next, i, x, modelType(c, m, cat)), set: {}, model: { kind: m.kind, ref: m.ref, source: m.source } } : x));
 }
 
-export const stageTitle = (t: Annotator | undefined, s: PStage) => s.model?.ref || t?.title || s.type;
+export const stageTitle = (t: Annotator | undefined, s: PStage) => s.model?.ref || (t?.name_by && settings(t, s)[t.name_by]) || t?.title || s.type;
 
 /** a stage's settings in a few words: the usual ones (stage.yaml brief) and those that are not the default */
 export function brief(t: Annotator, s: PStage, mt: string): string[] {
   const v = settings(t, s);
-  return [...fieldsOf(t, s, mt).filter((f) => t.brief?.includes(f.key) || String(v[f.key]) !== String(f.default ?? "")).map((f) => {
+  return [...fieldsOf(t, s, mt).filter((f) => f.key !== t.name_by).filter((f) => t.brief?.includes(f.key) || String(v[f.key]) !== String(f.default ?? "")).map((f) => {
     const x = v[f.key];
     if (f.type === "select") return String(x);
     if (f.key === "zs_labels") return String(x).split("\n").map((l) => l.split(":")[0].trim()).filter(Boolean).join(", ");
@@ -208,7 +210,7 @@ const GAP_X = 14, GAP_Y = 38, STACK = 10, LANES = 44;
  *  then what reads the mergers. Every stage is below what it reads */
 export function graphLayout(c: Config | null, stages: PStage[], cat?: Model[] | null): { x: number; y: number }[] {
   const T = annotators(c), L = links(c, stages, cat), n = stages.length, pos: { x: number; y: number }[] = Array(n);
-  const isText = (i: number) => ["document", "token"].includes(T[stages[i].type]?.makes || ""), isModel = (i: number) => !!stages[i].model || !!T[stages[i].type]?.kinds;
+  const isText = (i: number) => ["document", "token", "embeddings"].includes(T[stages[i].type]?.makes || ""), isModel = (i: number) => !!stages[i].model || !!T[stages[i].type]?.kinds || stages[i].type === "NerConverterInternal";
   const up = (i: number) => L.filter((l) => l.to === i).map((l) => l.from);
   const depths = (ok: (i: number) => boolean) => { const d: number[] = Array(n).fill(0); stages.forEach((_, i) => { if (ok(i)) for (const k of up(i)) if (ok(k)) d[i] = Math.max(d[i], d[k] + 1); }); return d; };
   let y = 0;
@@ -226,13 +228,24 @@ export function graphLayout(c: Config | null, stages: PStage[], cat?: Model[] | 
   const lanes = heads.map((h) => { const m = up(h).filter((i) => !taken.has(i)); m.forEach((i) => taken.add(i)); return { head: h as number | null, m }; });
   const alone = all.filter((i) => isModel(i) && !taken.has(i));
   if (alone.length) lanes.push({ head: null, m: alone });
-  const size = lanes.map((l) => { const cols = lanes.length === 1 ? Math.max(1, Math.min(3, l.m.length)) : l.m.length > 4 ? 2 : 1; return { cols, rows: Math.ceil(l.m.length / cols), w: cols * NODE_W + (cols - 1) * GAP_X }; });
+  // a converter's MedicalNerModel stands on its left
+  const tagger = (i: number) => (stages[i].type === "NerConverterInternal" ? up(i).find((k) => stages[k].type === "MedicalNerModel") : undefined), placed = new Set<number>();
+  const size = lanes.map((l) => {
+    const pair = l.m.some((i) => tagger(i) != null), n = l.m.length, cols = pair ? 1 : lanes.length === 1 ? Math.max(1, Math.min(3, n)) : n > 10 ? 3 : n > 4 ? 2 : 1;
+    return { pair, cols, rows: Math.ceil(n / cols), w: (pair ? 2 : cols) * NODE_W + ((pair ? 2 : cols) - 1) * (pair ? GAP_X * 2 : GAP_X) };
+  });
   const tall = Math.max(0, ...size.map((z) => z.rows)), low = y + (tall ? tall * (NODE_H + STACK) - STACK + GAP_Y : 0);
   let x = -(size.reduce((a, z) => a + z.w, 0) + LANES * (lanes.length - 1)) / 2;
   lanes.forEach((l, k) => {
     const z = size[k];
-    l.m.forEach((i, j) => { pos[i] = { x: x + (j % z.cols) * (NODE_W + GAP_X), y: y + (tall - z.rows + Math.floor(j / z.cols)) * (NODE_H + STACK) }; });
-    if (l.head != null) pos[l.head] = { x: x + (z.w - NODE_W) / 2, y: low };
+    l.m.forEach((i, j) => {
+      const t = tagger(i), top = y + (tall - z.rows + Math.floor(j / z.cols)) * (NODE_H + STACK);
+      if (!z.pair) return;
+      pos[i] = { x: x + NODE_W + GAP_X * 2, y: top };
+      if (t != null && !placed.has(t)) { pos[t] = { x, y: top }; placed.add(t); }
+    });
+    if (!z.pair) l.m.forEach((i, j) => { pos[i] = { x: x + (j % z.cols) * (NODE_W + GAP_X), y: y + (tall - z.rows + Math.floor(j / z.cols)) * (NODE_H + STACK) }; });
+    if (l.head != null) pos[l.head] = { x: z.pair ? x + NODE_W + GAP_X * 2 : x + (z.w - NODE_W) / 2, y: low };
     x += z.w + LANES;
   });
   if (lanes.length) y = heads.length ? low + NODE_H + GAP_Y : low;
@@ -250,7 +263,7 @@ export function connectStages(c: Config | null, stages: PStage[], from: number, 
   if (from > to) return `${a.out} is made further down: move ${stageTitle(tb, b)} below stage ${from + 1} first`;
   const r = roles.find((x) => x.prefer?.includes(a.out)) || roles.find((x) => !list(b.in?.[x.key]).length) || roles[roles.length - 1];
   const inp = { ...b.in, [r.key]: r.many ? [...new Set([...list(b.in?.[r.key]), a.out])] : a.out };
-  if (tb.kinds && r.key === "text") inp.token = columnsAbove(c, stages, to).find((x) => x.type === "token" && x.of === a.out)?.col || inp.token;   // its tokens follow
+  if (both(tb) && r.key === "text") inp.token = columnsAbove(c, stages, to).find((x) => x.type === "token" && x.of === a.out)?.col || inp.token;   // its tokens follow
   return stages.map((s, i) => (i === to ? { ...s, in: inp } : s));
 }
 /** a column taken out of a stage's inputs */

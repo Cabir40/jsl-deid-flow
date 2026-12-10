@@ -81,6 +81,17 @@ def trained(m, kind: str, px: str, what: str):
     return _fit(parts), sorted({str(c).split("-", 1)[1] for c in m.getClasses() if "-" in str(c)})
 
 
+def stage_folder(cache: str | Path, ref: str) -> Path | None:
+    """<pipeline>:<output column> -> that stage's folder in the Models Hub cache (None: the pipeline is not downloaded yet)"""
+    pipe, _, col = ref.partition(":")
+    for d in sorted(Path(cache).glob(f"{pipe}_en_*"), reverse=True):
+        for st in (d / "stages").iterdir() if (d / "stages").is_dir() else []:
+            f = next(iter(sorted((st / "metadata").glob("part-*"))), None)
+            if f and json.loads(f.read_text().splitlines()[0])["paramMap"].get("outputCol") == col:
+                return st
+    return None
+
+
 def from_pretrained(spark, name: str, hub: str, labels: list[dict], threshold: float):
     """a JSL Models Hub NER model (deidflow/pretrained.py: its type from its name) -> (a fragment, meta). Zero-shot models look
     for `labels` [{label, description}] (descriptions: multitask only) and drop chunks below `threshold`"""
@@ -97,10 +108,23 @@ def from_pretrained(spark, name: str, hub: str, labels: list[dict], threshold: f
 
     if kind in PT.RULES:                                     # a ready rule model: its class shows once it is loaded
         from pyspark.ml import PipelineModel
-        m = get(A.ContextualParserModel if hub.endswith("_parser") else A.RegexMatcherInternalModel)
-        cls = m._java_obj.getClass().getSimpleName()
-        if type(m).__name__ != cls:
-            m = get(getattr(A, cls))
+        if kind == "hub_stage":                              # only that stage is loaded, not the pipeline
+            from server.rules import spark_class
+            cache = spark.conf.get("spark.jsl.settings.pretrained.cache_folder", str(Path.home() / "cache_pretrained"))
+            d = stage_folder(cache, hub)
+            if not d:
+                from sparknlp.pretrained import PretrainedPipeline
+                PretrainedPipeline(hub.split(":")[0], "en", "clinical/models")    # downloads it
+                d = stage_folder(cache, hub)
+            if not d:
+                raise SystemExit(f"Error: {hub.split(':')[0]} has no stage that makes {hub.split(':')[1]}")
+            cls = spark_class(d)
+            m = getattr(A, cls).load(str(d))
+        else:
+            m = get(A.ContextualParserModel if hub.endswith("_parser") else A.RegexMatcherInternalModel)
+            cls = m._java_obj.getClass().getSimpleName()
+            if type(m).__name__ != cls:
+                m = get(getattr(A, cls))
         reads = ["document"] if cls == "RegexMatcherInternalModel" else ["document", "token_doc"]
         fragment = PipelineModel(stages=[m.setInputCols(reads).setOutputCol(f"{px}_chunk")])
         return fragment, {"type": kind, "title": f"pretrained {cls} {hub}", "labels": [], "reads": reads, "chunk_col": f"{px}_chunk"}

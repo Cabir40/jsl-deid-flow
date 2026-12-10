@@ -73,6 +73,7 @@ def specs() -> dict[str, dict]:
                       "icon": str(d.get("icon") or "•"), "step": str(d.get("step") or key), "out": d.get("out"),
                       "order": d.get("order", 100), "hidden": bool(d.get("hidden")), "blurb": str(d.get("blurb") or "").strip(),
                       "inputs": _inputs(d.get("inputs"), where), "fields": _fields(d.get("fields"), where),
+                      "templates": yaml.safe_load((f.parent / "templates.yaml").read_text()) if (f.parent / "templates.yaml").exists() else [],
                       "dir": f.parent, "module": "stages." + ".".join(f.parent.relative_to(ROOT).parts)}
     return dict(sorted(found.items(), key=lambda kv: (order[kv[1]["group"]], kv[1]["order"], kv[0])))
 
@@ -163,7 +164,7 @@ def public(cfg: dict | None = None) -> dict:
         st[k] = {**{x: s[x] for x in ("label", "title", "group", "step", "icon", "out", "blurb", "hidden", "inputs")},
                  "fields": [{kk: vv for kk, vv in {**f, "default": field_default(f, cfg)}.items() if kk != "default_from"}
                             for f in s["fields"]],
-                 **{x: s[x] for x in ("rule_type", "uploads", "annotators") if x in s}}
+                 **{x: s[x] for x in ("rule_type", "uploads", "annotators") if s.get(x)}}
     com = coming()
     return {"stages": st, "coming": {k: v["label"] for k, v in com.items()},
             "groups": [{"key": g["key"], "label": g["label"],

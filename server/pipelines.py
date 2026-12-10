@@ -15,6 +15,7 @@ import stages as REG
 from deidflow import config as C
 from deidflow import jobs as J
 
+from . import evalscore
 from . import flows as F
 from . import stages as S
 
@@ -117,13 +118,56 @@ def renamed(cfg: dict, kind: str, old: str, new: str) -> None:
     from stages.pipeline.custom_pipeline.build import rename_model
     if kind == "pipeline" and _file(old).exists() and NAME_RE.match(new) and not _file(new).exists():
         _file(old).rename(_file(new))
-    for f in [*home().glob("*.json"), *(p / "custom.json" for p in C.app_outputs(cfg, "pipeline").values() if (p / "custom.json").exists())]:
+    for f in [*home().glob("*.json"), *_template_dir().glob("*.json"), *(p / "custom.json" for p in C.app_outputs(cfg, "pipeline").values() if (p / "custom.json").exists())]:
         d, t = _json(f), f.stat().st_mtime
         before = json.dumps(d)
         rename_model(d, kind, old, new)
         if json.dumps(d) != before:
             f.write_text(json.dumps(d, indent=1, ensure_ascii=False))
             os.utime(f, (t, t))                              # its time is the build's (status: a model changed since)
+
+
+# ---------------------------------------------------------------- templates: lists of stages to start from
+
+def _template_dir() -> Path:
+    d = home() / "templates"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def templates() -> list[dict]:
+    """the app's own (stages/pipeline/custom_pipeline/templates.yaml), then yours (<app home>/custom_pipelines/templates/<key>.json)"""
+    own = [{**_json(f), "key": f.stem, "yours": True} for f in sorted(_template_dir().glob("*.json"))]
+    return [{**t, "yours": False} for t in REG.spec(STEP)["templates"]] + sorted((t for t in own if t.get("stages")), key=lambda t: t["label"].lower())
+
+
+def save_template(cfg: dict, body: dict) -> dict:
+    """{label, description, example, stages, replace}: a list of stages as a template; its Models Hub models are kept by their hub names,
+    so it also works after they were taken out of the app"""
+    label, stages = " ".join(str(body.get("label") or "").split())[:60], body.get("stages")
+    key = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+    if not key:
+        raise ValueError("the template needs a name")
+    if not isinstance(stages, list) or not stages or not all(isinstance(s, dict) and s.get("type") for s in stages):
+        raise ValueError("stages: a list of stages")
+    if key == "default" or any(key == t["key"] for t in REG.spec(STEP)["templates"]):
+        raise ValueError(f"{label} is a template of the app: choose another name")
+    f = _template_dir() / f"{key}.json"
+    if f.exists() and not body.get("replace"):
+        raise ValueError(f"there is already a template {_json(f).get('label') or key}: choose another name, or replace it")
+    hub = cfg["models"].get("pretrained") or {}
+    refs = [s["model"]["ref"] for s in stages if (s.get("model") or {}).get("kind") == "pretrained"]
+    d = {"label": label, "description": str(body.get("description") or "").strip()[:300], "example": str(body.get("example") or ""),
+         "hub": {r: hub[r] for r in refs if r in hub}, "stages": [{k: v for k, v in s.items() if k not in ("args", "pick")} for s in stages], "saved": time.time()}
+    f.write_text(json.dumps(d, indent=1, ensure_ascii=False))
+    return {**d, "key": key, "yours": True}
+
+
+def delete_template(key: str) -> None:
+    f = next((f for f in _template_dir().glob("*.json") if f.stem == key), None)
+    if not f:
+        raise FileNotFoundError(f"no template of yours named {key}")
+    f.unlink()
 
 
 def inputs_of(stages: list) -> dict[str, list[str]]:
@@ -172,14 +216,17 @@ def _activity(cfg: dict) -> dict[str, str]:
 
 
 def _scores(cfg: dict) -> dict[str, dict]:
-    """each pipeline's latest evaluation: {f1, found, dataset, notes, job, time}"""
+    """each pipeline's latest evaluation (tokens, all labels without O): {f1, found, dataset, notes, job, time}"""
     out = {}
     for job in J.all_jobs(cfg, "prediction")[:200]:
-        s = _json(job / "eval" / "summary.json")
+        try:
+            s = evalscore.load(job / "eval", C.place(cfg, "preannotation", make=False)) or {}
+        except (OSError, ValueError, KeyError):
+            continue
         for d in s.get("datasets") or []:
             name = d.get("pipeline") or (s.get("pipeline") or {}).get("name")
             if name and name not in out and d.get("scores"):
-                a = d["scores"][-1]
+                a = evalscore.as_view(d)["scores"][-1]
                 out[name] = {"f1": a.get("F1"), "found": a.get("found"), "dataset": d.get("name"), "notes": d.get("notes"), "job": job.name,
                              "time": (job / "eval" / "summary.json").stat().st_mtime}
     return out
@@ -230,7 +277,8 @@ def listing(cfg: dict) -> list[dict]:
         problems = check(st, types, used, hub)
         changed = _changed_models(st, arts, t) if b else []
         state = "new" if not b else "edited" if clean(b.get("stages") or []) != clean(st) else "older" if changed else "built"
-        out.append({"name": name, "description": d["description"], "stages": len(st), "models": [{"kind": m["kind"], "ref": m["ref"]} for m in models],
+        out.append({"name": name, "description": d["description"], "stages": len(st), "models": [{"kind": "pretrained", "ref": (s.get("set") or {}).get("model") or "ner_clinical", "rule": False} for s in st if s["type"] == "MedicalNerModel"]
+                    + [{"kind": s["model"]["kind"], "ref": s["model"]["ref"], "rule": s["type"] == "rules"} for s in st if (s.get("model") or {}).get("ref")],
                     "state": state, "busy": busy.get(name), "changed": changed, "problems": problems, "built": t, "labels": (b or {}).get("labels") or [],
                     "flows": sorted(flows.get(name, ())), "job": last.get(name), "score": scores.get(name), "saved": _json(_file(name)).get("saved")})
     return out

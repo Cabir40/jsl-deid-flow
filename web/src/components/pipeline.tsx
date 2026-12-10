@@ -6,7 +6,7 @@ import { FieldInput } from "./fields";
 import { COL_COLOR, PipelineGraph } from "./pipegraph";
 import { Select, TextIn, useApp } from "./ui";
 
-const GROUPS = [["text", "text"], ["chunks", "chunks"], ["output", "output"]];
+const GROUPS = [["text", "text"], ["ner", "NER, step by step"], ["chunks", "chunks"], ["output", "output"]];
 
 /** what can be inserted at a place: the annotators, and every model by its name */
 function Inserter({ models, used, onPick, onClose }: { models: Model[]; used: Set<string>; onPick: (type: string, m?: Model) => void; onClose: () => void }) {
@@ -15,12 +15,12 @@ function Inserter({ models, used, onPick, onClose }: { models: Model[]; used: Se
   return (
     <div className="pins">
       <header>insert here<span className="spacer" style={{ flex: 1 }} /><button className="btn small" onClick={onClose}>Done</button></header>
-      {GROUPS.slice(0, 1).map(([g, label]) => <div key={g}><span>{label}</span><div className="row">{T.filter(([, t]) => t.group === g).map(([k, t]) => <button key={k} className="btn small" title={t.note} onClick={() => onPick(k)}>{t.title || k}</button>)}</div></div>)}
+      {GROUPS.slice(0, 2).map(([g, label]) => <div key={g}><span>{label}</span><div className="row">{T.filter(([, t]) => t.group === g).map(([k, t]) => <button key={k} className="btn small" title={t.note} onClick={() => onPick(k)}>{t.title || k}</button>)}</div></div>)}
       {T.filter(([, t]) => t.kinds).map(([k, t]) => {
         const ms = models.filter((m) => fits(cfg, k, m));
-        return <div key={k}><span>{t.title}</span><div className="row">{ms.map((m) => <button key={modelKey(m)} className="btn small" disabled={used.has(modelKey(m))} title={used.has(modelKey(m)) ? "in the pipeline already" : `${KIND_LABEL[m.kind]} · ${m.detail}`} onClick={() => onPick(k, m)}>{m.ref}</button>)}
+        return <div key={k}><span>{t.title}</span><div className="row">{ms.map((m) => <button key={modelKey(m)} className="btn small" disabled={used.has(modelKey(m))} title={used.has(modelKey(m)) ? "in the pipeline already" : `${KIND_LABEL[m.kind]} · ${m.detail}`} onClick={() => onPick(k, m)}>{m.ref}{m.kind === "pretrained" && <i className="hubtag">hub</i>}</button>)}
           <button className="btn small hub" title="an empty stage: pick or type its model there" onClick={() => onPick(k)}>＋ by Models Hub name…</button></div></div>; })}
-      {GROUPS.slice(1).map(([g, label]) => <div key={g}><span>{label}</span><div className="row">{T.filter(([, t]) => t.group === g).map(([k, t]) => <button key={k} className="btn small" title={t.note} onClick={() => onPick(k)}>{t.title || k}</button>)}</div></div>)}
+      {GROUPS.slice(2).map(([g, label]) => <div key={g}><span>{label}</span><div className="row">{T.filter(([, t]) => t.group === g).map(([k, t]) => <button key={k} className="btn small" title={t.note} onClick={() => onPick(k)}>{t.title || k}</button>)}</div></div>)}
     </div>
   );
 }
@@ -34,11 +34,11 @@ function ModelBox({ type, t, cur, choices, used, onPick }: { type: string; t: An
   const mine = choices.filter((m) => (has(m.ref) || has(hubName(m))) && (modelKey(m) === modelKey(cur) || !used.has(modelKey(m))));
   const known = new Set(choices.filter((m) => m.kind === "pretrained").map(hubName)), hub = (t.hub || []).filter((h) => !known.has(h) && has(h));
   const typed = (q || "").trim(), other = typed.length > 4 && !known.has(typed) && !(t.hub || []).includes(typed) && !choices.some((m) => m.ref === typed) ? typed : "";
-  const good = other && hubType(other) && (["hub_regex", "hub_rules"].includes(hubType(other)!) === (type === "rules"));
+  const good = other && hubType(other) && (["hub_regex", "hub_rules", "hub_stage"].includes(hubType(other)!) === (type === "rules"));
   const done = () => { setQ(null); inp.current?.blur(); };
   const pick = (m: Model) => { onPick(m); done(); };
   const add = (name: string) => {
-    const label = ({ multitask: "zero-shot multitask", zero_shot: "zero-shot NER", flashbert: "FlashBERT", hub_regex: "regex matcher", hub_rules: "rule model" } as Record<string, string>)[hubType(name)!] || "clinical NER";
+    const label = ({ multitask: "zero-shot multitask", zero_shot: "zero-shot NER", flashbert: "FlashBERT", hub_regex: "regex matcher", hub_rules: "rule model", hub_stage: "stage of a JSL pipeline" } as Record<string, string>)[hubType(name)!] || "clinical NER";
     setBusy(true);
     api.libImport({ kind: "pretrained", name, source: { type: "jsl", ref: name }, relink_bert: null })
       .then(() => { reloadCat(); pick({ kind: "pretrained", ref: name, source: "config", detail: `${name} · ${label}` }); toast(`${name} added: the first build downloads it`, "ok"); })
@@ -143,7 +143,7 @@ export function PipelineEditor({ stages, models, onChange }: { stages: PStage[];
       <div className="pipe" ref={box} onMouseLeave={() => setHover(null)}>
         {stages.map((s, i) => {
           const t = T[s.type], mt = modelType(cfg, s.model, models), bad = stageProblems(cfg, stages, i, models), lost = !bad.length && unread(cfg, stages, i);
-          const reads = inputsOf(cfg, s, models).map((x) => x.col), few = t ? [...(t.kinds ? [t.title!] : []), ...brief(t, s, mt)] : [];
+          const reads = inputsOf(cfg, s, models).map((x) => x.col), few = t ? [...(t.kinds ? [s.model?.kind === "pretrained" ? `${t.title} · hub` : t.title!] : []), ...brief(t, s, mt)] : [];
           return (
             <Fragment key={i}>
               {gap(i)}

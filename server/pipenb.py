@@ -23,7 +23,7 @@ from . import library as L
 from . import pipelines as PL
 from .rulenb import INSTALL, LICENCE, VERSIONS, _block
 
-VERSION = 1                                                  # raise it when the notebook's cells change: made again
+VERSION = hashlib.sha1(b"".join((C.APP_DIR / f).read_bytes() for f in ("server/pipenb.py", "server/pipebuild.py", "server/rulenb.py", "steps/bertstage.py"))).hexdigest()[:12]   # the code that writes the cells: changed, they are made again
 STEP = "pipeline_notebook"
 PREDICT = C.APP_DIR / "vendor" / "predict_phi.py"
 NOTES = ["Patient Emma Wilson, 50 years old, was seen by Dr. John Lee at Royal Medical Clinic on 11/05/2024.",
@@ -81,7 +81,7 @@ def cells(x: dict, jsl: str) -> list[tuple[str, str, bool]]:
             + (" + those of its Models Hub rule models" if b.get("unknown") else "") + f" |\n| outputs | `ner_chunk`{''.join(f', `{c}`' for c in deid.values())} |\n| made with | Spark NLP for Healthcare {jsl} |\n\n"
             f"Keep the folder{'s' if bert else ''} {folders} (in the download) next to this notebook. You need a Spark NLP for Healthcare licence file.", False),
            (M, "## Setup", False), (K, LICENCE, False),
-           (K, INSTALL + ('\n# ModernBERT runs in Python, beside Spark\n! pip install -q torch "transformers>=4.48" cloudpickle "numpy<2" "pandas<3" pyarrow' if bert else ""), False),
+           (K, INSTALL + ('\n# ModernBERT runs in Python, beside Spark\n! pip install -q torch "transformers>=4.48" cloudpickle pyarrow' if bert else ""), False),
            (K, "import os\nimport sys\n\nimport sparknlp\nimport sparknlp_jsl\nfrom pyspark.ml import PipelineModel\nfrom pyspark.sql import functions as F\nfrom sparknlp.annotator import *\n"
                "from sparknlp.base import *\nfrom sparknlp_jsl.annotator import *", True),
            (M, "## Spark session", False),

@@ -53,7 +53,9 @@ def start(cfg: dict, step: str, params: dict, label: str = "") -> Path:
             break
         time.sleep(0.05)
     info["pid"] = pid if pid is not None else -1
-    (job / "job.json").write_text(json.dumps(info, indent=1, default=str))
+    tmp = job / "job.json.tmp"                               # swapped in whole: the job is reading job.json right now
+    tmp.write_text(json.dumps(info, indent=1, default=str))
+    tmp.replace(job / "job.json")
     return job
 
 
@@ -128,7 +130,7 @@ def all_jobs(cfg: dict, step: str | None = None) -> list[Path]:
     runs = Path(cfg["runs_dir"])
     if not runs.exists():
         return []
-    jobs = [d for d in runs.iterdir() if (d / "job.json").exists()]
+    jobs = [d for d in runs.iterdir() if not d.name.startswith(".") and (d / "job.json").exists()]
     if step:
         jobs = [d for d in jobs if d.name.endswith("_" + step)]
     return sorted(jobs, reverse=True)

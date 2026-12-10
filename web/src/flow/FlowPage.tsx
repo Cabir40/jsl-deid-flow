@@ -856,10 +856,10 @@ function StageReport({ stage, job, status }: { stage: string; job: string; statu
         <span>model</span><span>{tr.model.ready ? `${tr.output} · ${tr.model.size_mb} MB` : "not saved"}</span>
         {tr.model.new_labels.length > 0 && <><span>new labels</span><span className="y">{tr.model.new_labels.join(", ")}</span></>}</div>}
       {ev?.datasets?.length > 0 && <table className="ctable" style={{ marginBottom: 10 }}>
-        <thead><tr>{ev.pipelines?.length > 1 && <th>pipeline</th>}<th>dataset</th><th>F1</th><th>R</th><th>P</th><th>found</th><th>leaked</th></tr></thead>
+        <thead><tr>{ev.pipelines?.length > 1 && <th>pipeline</th>}<th>dataset</th><th title="all labels, over the tokens (without O)">F1</th><th>R</th><th>P</th><th title="PHI or not, whatever the label">PHI F1</th><th title="ground-truth PHI tokens no prediction touches">leaked tokens</th></tr></thead>
         <tbody>{ev.datasets.map((d: any) => { const a = d.scores[d.scores.length - 1]; return (
           <tr key={d.k}>{ev.pipelines?.length > 1 && <td className="mono">{d.pipeline}</td>}<td className="mono" title={`${d.notes} notes · ${d.kind}`}>{d.dataset || d.name}</td><td className="mono g">{f3(a.F1)}</td><td className="mono">{f3(a.R)}</td>
-            <td className="mono">{f3(a.P)}</td><td className="mono">{f3(a.found)}</td><td className={`mono ${a.leaked_chunks ? "r" : ""}`}>{a.leaked_chunks}</td></tr>); })}</tbody></table>}
+            <td className="mono">{f3(a.P)}</td><td className="mono">{f3(a.PHI_F1)}</td><td className={`mono ${a.leaked_tokens ? "r" : ""}`}>{a.leaked_tokens}</td></tr>); })}</tbody></table>}
       <div className="acts">
         <button className="btn primary" onClick={() => go(`#/jobs/${job}`)}>{label}</button>
         {stage === "code_filter" && status === "done" && <a className="btn" href={api.conllFileUrl(job)} download>⬇ cleaned CoNLL</a>}

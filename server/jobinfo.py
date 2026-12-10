@@ -69,7 +69,7 @@ def summary(cfg: dict, job: Path, deep: bool = False, lines: int = 200) -> dict:
     d = {"name": job.name, "step": info["step"], "label": info.get("label", ""), "params": info.get("params", {}),
          "status": st, "started": info.get("started"), "duration": J.duration(job),
          "progress": p["progress"], "result": p["result"], "error": p["error"] if st == "failed" else None,
-         "flow": (info.get("params") or {}).get("_flow")}
+         "flow": (info.get("params") or {}).get("_flow"), "pinned": (job / "pinned").exists()}
     if info["step"] == "audit":
         rows = audit_rows(job)
         if rows:
@@ -91,13 +91,19 @@ def summary(cfg: dict, job: Path, deep: bool = False, lines: int = 200) -> dict:
     return d
 
 
+def forget(job: Path) -> None:
+    """a deleted job"""
+    _cache.pop(str(job), None)
+
+
 def all_summaries(cfg: dict, step: str | None = None, limit: int = 200) -> list[dict]:
-    out = []
-    for job in J.all_jobs(cfg, step)[:limit]:
+    """the newest jobs, and every older favourite"""
+    out, jobs = [], J.all_jobs(cfg, step)
+    for job in jobs[:limit] + [j for j in jobs[limit:] if (j / "pinned").exists()]:
         try:
             out.append(summary(cfg, job))
         except Exception as e:                      # noqa: BLE001  (a half-written job folder)
             out.append({"name": job.name, "step": job.name.split("_", 1)[-1], "status": "failed", "label": "",
                         "params": {}, "started": None, "duration": 0, "progress": None, "result": None,
-                        "error": f"unreadable job: {e}"})
+                        "error": f"unreadable job: {e}", "pinned": (job / "pinned").exists()})
     return out

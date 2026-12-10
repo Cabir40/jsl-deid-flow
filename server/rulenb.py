@@ -16,7 +16,7 @@ from deidflow import jsllibs
 
 from . import rules as RU
 
-VERSION = 1                                                  # raise it when the notebook's cells change: made again
+VERSION = 2                                                  # raise it when the notebook's cells change: made again
 CLASS = {"contextual": ("ContextualParserApproach", "ContextualParserModel"), "regex": ("RegexMatcherInternal", "RegexMatcherInternalModel"),
          "phrases": ("TextMatcherInternal", "TextMatcherInternalModel")}
 
@@ -35,7 +35,7 @@ with open("spark_jsl.json") as f:
 locals().update(license_keys)
 os.environ.update({k: str(v) for k, v in license_keys.items() if v})'''
 INSTALL = '''# pyspark, Spark NLP and Spark NLP for Healthcare, in the versions of your licence (Java 8 or 11 is needed)
-! pip install --upgrade -q pyspark==3.5.1 spark-nlp==$PUBLIC_VERSION
+! pip install --upgrade -q pyspark==3.5.1 spark-nlp==$PUBLIC_VERSION "numpy<2" "pandas<3"
 ! pip install --upgrade -q spark-nlp-jsl==$JSL_VERSION --extra-index-url https://pypi.johnsnowlabs.com/$SECRET'''
 IMPORTS = '''import os
 

@@ -6,7 +6,7 @@ import { annotators, graphLayout, links, NODE_H, NODE_W, stageProblems, stageTit
 import { useApp } from "./ui";
 
 /** a colour per type of column */
-export const COL_COLOR: Record<string, string> = { document: "var(--blue)", token: "#7d8ba0", chunk: "var(--amber)", named_entity: "var(--violet)", deid: "var(--green)" };
+export const COL_COLOR: Record<string, string> = { document: "var(--blue)", token: "#7d8ba0", embeddings: "#c98bd8", chunk: "var(--amber)", named_entity: "var(--violet)", deid: "var(--green)" };
 const Ctx = createContext<{ cut: (from: number, to: number) => void }>({ cut: () => {} });
 
 function GNode({ data: d }: { data: any }) {
@@ -22,7 +22,8 @@ function GNode({ data: d }: { data: any }) {
 function GEdge({ id, sourceX, sourceY, targetX, targetY, data }: EdgeProps) {
   const d = data as any, { cut } = useContext(Ctx);
   let [path, x, y] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition: Position.Bottom, targetPosition: Position.Top });
-  if (d.side) {                                                    // a model in a stack: out of its side, down beside the boxes, into the merger
+  if (d.beside) [path, x, y] = [`M ${sourceX + NODE_W / 2} ${sourceY - NODE_H / 2} H ${targetX - NODE_W / 2}`, (sourceX + targetX) / 2, sourceY - NODE_H / 2];   // a MedicalNerModel and its converter
+  else if (d.side) {                                                    // a model in a stack: out of its side, down beside the boxes, into the merger
     const bus = sourceX + d.side * (NODE_W / 2 + 7), from = sourceY - NODE_H / 2, turn = targetY - 14;
     [path, x, y] = [`M ${sourceX + (d.side * NODE_W) / 2} ${from} H ${bus} V ${turn} H ${targetX} V ${targetY}`, sourceX + d.side * (NODE_W / 2 - 10), from - 9];   // ✕ in its own box: two models can share the way down
   }
@@ -46,7 +47,7 @@ function Graph({ stages, models, open, hover, onOpen, onConnect, onCut }: GraphP
       data: { i, title: stageTitle(t, s), out: s.out, makes: t?.makes, reads: !!t?.reads, on: i === at, near: near.has(i), bad: bad.length > 0, lost: !bad.length && unread(cfg, stages, i), tip: bad.join("\n") || `${t?.title || s.type} → ${s.out}` } };
   });
   const edges: Edge[] = all.map((l) => ({ id: `${l.from}-${l.to}-${l.role}`, source: String(l.from), target: String(l.to), type: "c", selectable: false, 
-    data: { ...l, side: !stages[l.from].model || !l.many || pos[l.to].y <= pos[l.from].y || Math.abs(pos[l.to].x - pos[l.from].x) > 1.2 * NODE_W ? 0 : pos[l.to].x >= pos[l.from].x ? 1 : -1, on: l.from === at || l.to === at, faded: at != null } }));
+    data: { ...l, beside: l.role === "tags" && pos[l.from].y === pos[l.to].y && pos[l.from].x < pos[l.to].x, side: !(stages[l.from].model || stages[l.from].type === "NerConverterInternal") || !l.many || pos[l.to].y <= pos[l.from].y || Math.abs(pos[l.to].x - pos[l.from].x) > 1.2 * NODE_W ? 0 : pos[l.to].x >= pos[l.from].x ? 1 : -1, on: l.from === at || l.to === at, faded: at != null } }));
   useEffect(() => { const t = setTimeout(() => rf.fitView({ padding: 0.04, maxZoom: 1.15, duration: 200 }), 40); return () => clearTimeout(t); }, [stages.length, rf, size]);
   return (
     <Ctx.Provider value={{ cut: onCut }}>
@@ -64,7 +65,7 @@ interface GraphProps { stages: PStage[]; models: Model[]; open: number | null; h
 export function PipelineGraph(p: GraphProps) {
   return (
     <div className="pgraph">
-      <div className="glegend">{[["document", "text"], ["token", "tokens"], ["chunk", "chunks"], ["named_entity", "tags"], ["deid", "de-identified"]].map(([k, l]) => <span key={k}><i style={{ background: COL_COLOR[k] }} />{l}</span>)}</div>
+      <div className="glegend">{[["document", "text"], ["token", "tokens"], ["embeddings", "word vectors"], ["chunk", "chunks"], ["named_entity", "tags"], ["deid", "de-identified"]].map(([k, l]) => <span key={k}><i style={{ background: COL_COLOR[k] }} />{l}</span>)}</div>
       <ReactFlowProvider><Graph {...p} /></ReactFlowProvider>
     </div>
   );

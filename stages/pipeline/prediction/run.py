@@ -4,8 +4,8 @@ labels (as notebook 04.5, which the Evaluate stage did before).
 
 Every finished batch is saved at once as data/preannotation/<output>.parquet/batch_NNN.snappy.parquet; a re-run with
 the same output name continues with the first missing batch (after checking that the saved batches hold the same rows).
-The input: notes (a CSV / parquet with text), a CoNLL (the note text is rebuilt from its tokens: a space between tokens,
-a line break between sentences) or a pre-annotation (its text; each text once). Mode eval: the ground truth is the
+The input: notes (a CSV / parquet with text), a CoNLL (the note text is rebuilt from its tokens as Spark NLP's
+CoNLL reader does it: a space between tokens, an empty line between sentences) or a pre-annotation (its text; each text once). Mode eval: the ground truth is the
 CoNLL's tags or the pre-annotation's ner_chunk; after each part's batches, its predictions are read back from the
 output and scored: job/eval/summary.json + per part errors / notes files (the Evaluate report).
 
@@ -20,6 +20,7 @@ params: datasets [{kind: notes | conll | preannotation, name, path, outputs {all
 from __future__ import annotations
 
 import gc
+import json
 import re
 import shutil
 import time
@@ -35,6 +36,8 @@ job, P, cfg = load_job()
 COLS = ["doc_id", "PATIENT_EMPI", "DOCUMENT_TYPE", "DOCUMENT_TITLE", "DOCUMENT_STATUS", "NOTE_DATE",
         "DOCUMENT_EVENT_ID", "CHILD_EVENT_ID", "text", "length"]          # kept when the data has them
 OUT_COLS = ["document", "splitter", "token", "ner_chunk", "ner_label", "masked", "obfuscated"]   # kept when the pipeline makes them
+if P.get("mode") == "eval" and P.get("chunk_col") and P["chunk_col"] not in OUT_COLS:
+    OUT_COLS.append(P["chunk_col"])                                   # the column that is scored
 batch_size = int(P["batch_size"])
 
 EVAL = P.get("mode") == "eval"
@@ -50,7 +53,7 @@ MULTI = len(PIPES) > 1
 
 
 def load_data(D):
-    """-> (notes frame with doc_id + text (+ the notes' columns), {doc_id: ground-truth spans})"""
+    """-> (notes frame with doc_id + text (+ the notes' columns), {doc_id: (ground-truth spans, its tokens)})"""
     gold = {}
     if D["kind"] == "notes":
         path = Path(D["path"]) if D.get("path") else C.named(cfg, "data", "notes")[D["name"]]
@@ -61,14 +64,14 @@ def load_data(D):
     elif D["kind"] == "conll":
         notes = E.conll_notes(Path(D["path"]))
         df = pd.DataFrame({"doc_id": [n["doc_id"] for n in notes], "text": [n["text"] for n in notes]})
-        gold = {n["doc_id"]: n["gold"] for n in notes}
-        print(f"CoNLL {D['name']}: {len(df)} notes, {sum(map(len, gold.values()))} labelled chunks · the note text is rebuilt "
-              "from its tokens (a space between tokens, a line break between sentences)", flush=True)
+        gold = {n["doc_id"]: (n["gold"], n.get("tokens")) for n in notes}
+        print(f"CoNLL {D['name']}: {len(df)} notes, {sum(len(g) for g, _t in gold.values())} labelled chunks · the note text is rebuilt "
+              "from its tokens (a space between tokens, an empty line between sentences, as Spark NLP reads a CoNLL)", flush=True)
     else:
-        notes = E.preannotation_notes(Path(D["path"]), extra=tuple(COLS))
-        df = pd.DataFrame([{k: v for k, v in n.items() if k != "gold"} for n in notes])
-        gold = {n["doc_id"]: n["gold"] for n in notes}
-        print(f"pre-annotation {D['name']}: {len(df)} notes (each text once), {sum(map(len, gold.values()))} chunks in its "
+        notes = E.preannotation_notes(Path(D["path"]), extra=tuple(COLS), tokens=EVAL)
+        df = pd.DataFrame([{k: v for k, v in n.items() if k not in ("gold", "tokens")} for n in notes])
+        gold = {n["doc_id"]: (n["gold"], n.get("tokens")) for n in notes}
+        print(f"pre-annotation {D['name']}: {len(df)} notes (each text once), {sum(len(g) for g, _t in gold.values())} chunks in its "
               "ner_chunk" + (" = the ground truth" if EVAL else ""), flush=True)
     if "length" not in df:
         df["length"] = df.text.str.len()
@@ -77,7 +80,9 @@ def load_data(D):
     n_long = int((df.length >= 100000).sum())
     df = df[df.length < 100000].reset_index(drop=True)
     if n_long:
-        print(f"{n_long} notes of 100,000+ characters left out", flush=True)
+        print(f"WARNING: {n_long} notes of 100,000+ characters left out", flush=True)
+    if not len(df):
+        raise SystemExit(f"Error: {D['name']}: no notes to predict" + (f" (all {n_long} have 100,000+ characters)" if n_long else ""))
     return df, gold
 
 
@@ -129,23 +134,45 @@ def split_parts(D, df):
 
 
 EXISTING = P.get("existing") or "continue"                     # an output that holds saved batches: continue | replace
-BATCH_FILE = re.compile(r"^(batch_\d+\.snappy\.parquet|_tmp_batch_\d+)$")
+BATCH_FILE = re.compile(r"^(batch_\d+\.snappy\.parquet|_tmp_batch_\d+|_source\.json)$")
 
 
-def saved_batches(out_dir, selected_df):
-    """-> ({batch: rows} of the saved batches, a problem or None): each saved batch must hold the same rows as now"""
-    key = "doc_id" if "doc_id" in selected_df.columns else "text"
+def pipeline_dir(pk):
+    return None if pk["kind"] == "base" else (C.named(cfg, "models", "pipelines") if pk["kind"] == "saved" else C.app_outputs(cfg, "pipeline")).get(pk["name"])
+
+
+def made_by(pk):
+    """which pipeline, and which build of it: kept with an output (_source.json)"""
+    d = pipeline_dir(pk)
+    m = Path(d) / "metadata" if d else None
+    return {"kind": pk["kind"], "name": pk["name"], "built": round(m.stat().st_mtime, 1) if m and m.is_dir() else None}
+
+
+def saved_batches(out_dir, selected_df, pk):
+    """-> ({batch: rows} of the saved batches, a problem or None): each saved batch must hold the same notes (ids and texts) as now, made
+    by the same build of the same pipeline: else an evaluation would score old predictions as this pipeline's"""
     done, bad = {}, []
-    for f in sorted(out_dir.glob("batch_*.snappy.parquet")):
+    files, now, src = sorted(out_dir.glob("batch_*.snappy.parquet")), made_by(pk), out_dir / "_source.json"
+    if files and src.exists():
+        was = json.loads(src.read_text())
+        if was.get("built") != now["built"] or (not now["built"] and (was.get("kind"), was.get("name")) != (now["kind"], now["name"])):
+            return {}, f"its saved batches were made by {'an earlier build of ' if was.get('name') == now['name'] else ''}{was.get('name')}, not by {now['name']} as it is now"
+    elif files and now["built"] and min(f.stat().st_mtime for f in files) < now["built"]:      # an output from before _source.json
+        return {}, f"its saved batches are older than the build of {now['name']}"
+    ids = lambda d: sorted(zip(d["doc_id"].astype(str), d["text"].fillna("").astype(str).map(hash)))   # noqa: E731
+    for f in files:
         k = int(re.match(r"batch_(\d+)\.", f.name)[1])
-        saved = pd.read_parquet(f, columns=[key])[key].astype(str)
-        expected = selected_df.iloc[k * batch_size:(k + 1) * batch_size][key].astype(str)
-        if sorted(saved) != sorted(expected):
+        saved = pd.read_parquet(f, columns=["doc_id", "text"])
+        if ids(saved) != ids(selected_df.iloc[k * batch_size:(k + 1) * batch_size]):
             bad.append(f.name)
         done[k] = len(saved)
     return done, (f"{len(bad)} of its {len(done)} saved batches hold other notes than now ({', '.join(bad[:3])}"
                   f"{' …' if len(bad) > 3 else ''})" if bad else None)
 
+
+for _pk in PIPES:                                                # told now, not after Spark has started
+    if _pk["kind"] != "base" and not (pipeline_dir(_pk) and Path(pipeline_dir(_pk)).exists()):
+        raise SystemExit(f"Error: the pipeline {_pk['name']} is not there: build it first")
 
 # ---- every dataset first (a wrong file fails before Spark starts): its parts and their outputs
 todo_parts = []                                                  # (D, part, notes, output name, gold)
@@ -161,7 +188,7 @@ if MULTI:
 
 # ---- outputs that exist already (before Spark starts): continue their saved batches, or replace them
 problems = []
-for _pk, D, part, d, o, gold in todo_parts:
+for pk, D, part, d, o, gold in todo_parts:
     out_dir = C.place(cfg, "preannotation", f"{o}.parquet")
     if not out_dir.exists():
         continue
@@ -176,13 +203,13 @@ for _pk, D, part, d, o, gold in todo_parts:
         if gone:
             print(f"replace: {o} - its {len(gone)} saved batch files deleted, predicted again", flush=True)
         continue
-    _, bad = saved_batches(out_dir, d.reset_index(drop=True))
+    _, bad = saved_batches(out_dir, d.reset_index(drop=True), pk)
     if bad:
         problems.append(o)
         print(f"{o}: {bad}", flush=True)
 if problems:                                                     # the first line of the error: short (the job list shows 300 chars)
-    raise SystemExit(f"Error: {', '.join(problems)} hold an earlier run with other notes (N sample, split, test size, input or "
-                     "batch size changed): nothing was changed. Run again and choose Replace, or use another output name")
+    raise SystemExit(f"Error: {', '.join(problems)} hold an earlier run with other notes or another build of the pipeline (see the log): "
+                     "nothing was changed. Run again and choose Replace, or use another output name")
 
 # ---- the pipeline
 spark = start_spark(cfg)
@@ -203,7 +230,7 @@ repartition_num = int(P.get("repartition") or C.repartition(cfg))
 print(f"partitions per batch: {repartition_num} (never more than the batch's rows)", flush=True)
 
 
-def run_part(label, part_df, out_name, model):
+def run_part(label, part_df, out_name, model, pk):
     """03.2 run_in_batches: every finished batch saved at once; a re-run continues with the first missing batch"""
     selected_df = part_df.reset_index(drop=True)
     print(f"\n== {label}: {len(selected_df)} notes", flush=True)
@@ -212,9 +239,10 @@ def run_part(label, part_df, out_name, model):
     out_dir.mkdir(parents=True, exist_ok=True)
     keep = [c for c in COLS if c in selected_df.columns]
     n_batches = (len(selected_df) + batch_size - 1) // batch_size
-    done, bad = saved_batches(out_dir, selected_df)              # checked before Spark started; again, to be safe
+    done, bad = saved_batches(out_dir, selected_df, pk)          # checked before Spark started; again, to be safe
     if bad:
         raise SystemExit(f"Error: {out_name}: {bad}. Run again and choose 'Replace', or use another output name")
+    save_json(out_dir / "_source.json", made_by(pk))
     todo = [b for b in range(n_batches) if b not in done]
     print(f"{n_batches} batches of {batch_size} -> {out_dir}\n\talready done: {len(done)} batches"
           + (f" | starting with batch {todo[0]}" if todo else " | nothing left to do"), flush=True)
@@ -225,6 +253,8 @@ def run_part(label, part_df, out_name, model):
         batch_df = batch_df.fillna({c: "" for c in batch_df.select_dtypes("object").columns})
         sdf = spark.createDataFrame(batch_df).repartition(min(repartition_num, len(batch_df)))
         res = model.transform(sdf)
+        if EVAL and chunk_col not in res.columns:            # told before the first batch, not after the last
+            raise SystemExit(f"Error: {pk['name']} makes no `{chunk_col}` column: nothing to evaluate")
         tmp = out_dir / f"_tmp_batch_{b:03d}"
         res.select(*keep, *[c for c in OUT_COLS if c in res.columns]).withColumn("batch", F.lit(b))\
             .repartition(1).write.mode("overwrite").parquet(str(tmp))
@@ -250,7 +280,7 @@ ignore = set(P.get("ignore") or [])
 chunk_col = P.get("chunk_col") or "ner_chunk"
 eval_dir = job / "eval"
 summary = {"pipeline": PIPES[0], "pipelines": PIPES, "chunk_col": chunk_col, "label_map": label_map, "ignore": sorted(ignore), "datasets": [],
-           "inputs": [{k: v for k, v in D.items() if k != "outputs"} for D in DS], "mode": "eval"}
+           "inputs": [{k: v for k, v in D.items() if k != "outputs"} for D in DS], "mode": "eval", "scoring": E.SCORING}
 seen_pred = {}                                                    # pipeline name -> {label: predicted chunks}
 
 
@@ -258,19 +288,28 @@ def eval_part(k, pk, D, part, part_df, out_dir, seconds, gold):
     import pyarrow.parquet as pq
     eval_dir.mkdir(exist_ok=True)
     files = sorted(out_dir.glob("batch_*.snappy.parquet"))
-    if chunk_col not in pq.ParquetFile(files[0]).schema_arrow.names:
+    cols = pq.ParquetFile(files[0]).schema_arrow.names
+    if chunk_col not in cols:
         raise SystemExit(f"the pipeline makes no `{chunk_col}` column: nothing to evaluate")
-    pred = {}
+    ids = [str(x) for x in part_df.doc_id]
+    texts, pred = dict(zip(ids, part_df.text)), {}
+    no_tok = {i for i in ids if gold.get(i, ([], None))[1] is None}    # a pre-annotation without a token column: the pipeline's tokens
+    toks = {}
     for f in files:
+        if no_tok and "token" in cols:
+            t = pq.read_table(f, columns=["doc_id", "token"]).to_pydict()
+            toks.update((str(d), tk or []) for d, tk in zip(t["doc_id"], t["token"]) if str(d) in no_tok)
         t = pq.read_table(f, columns=["doc_id", chunk_col]).to_pydict()
         for did, ch in zip(t["doc_id"], t[chunk_col]):
-            pred[str(did)] = E.chunk_spans(ch)
-    ids = [str(x) for x in part_df.doc_id]
+            pred[str(did)] = E.chunk_spans(ch, text=texts.get(str(did)))
     lost = sum(i not in pred for i in ids)
     if lost:
         print(f"WARNING: {lost} notes have no prediction in {out_dir.name}", flush=True)
-    texts = dict(zip(ids, part_df.text))
-    notes_ = [{"doc_id": i, "text": texts[i], "gold": gold.get(i, []), "pred": pred.get(i, [])} for i in ids]
+    notes_ = []
+    for i in ids:
+        g, tk = gold.get(i, ([], None))
+        notes_.append({"doc_id": i, "text": texts[i], "gold": g, "pred": pred.get(i, []),
+                       "tokens": E.tag_tokens(toks.get(i), g, texts[i]) if tk is None else tk})
     name = D["name"] if part == "all" else f"{D['name']}_{part}"
     entry = E.report(eval_dir, k, name, D["kind"], D.get("path") or "", notes_, label_map, ignore, seconds, D["kind"] == "conll")
     entry["output"], entry["pipeline"], entry["dataset"] = out_dir.name, pk["name"], name
@@ -279,10 +318,12 @@ def eval_part(k, pk, D, part, part_df, out_dir, seconds, gold):
     seen = seen_pred.setdefault(pk["name"], {})
     for lab, c in entry["raw_pred"].items():
         seen[lab] = seen.get(lab, 0) + c
-    a = entry["scores"][-1]
+    a, T = entry["scores"][-1], entry["token"]
     f3 = lambda x: "—" if x is None else f"{x:.3f}"  # noqa: E731
-    print(f"[evaluate] {pk['name'] + ' · ' if MULTI else ''}{name}: F1 {f3(a['F1'])} · R {f3(a['R'])} · P {f3(a['P'])} · found {f3(a['found'])}"
-          f" · leaked {a['leaked_chunks']} chunks", flush=True)
+    m = (T["plain"]["labels"]["averages"] or {}).get("micro") or {}
+    h = (T["plain"]["phi"]["averages"] or {}).get("micro") or {}
+    print(f"[evaluate] {pk['name'] + ' · ' if MULTI else ''}{name}: tokens: F1 {f3(m.get('F1'))} · P {f3(m.get('P'))} · R {f3(m.get('R'))} · PHI or not: F1 {f3(h.get('F1'))}"
+          f" · leaked {T['leaked_tokens']} of {T['phi_tokens']} PHI tokens | chunks: F1 {f3(a['F1'])} · leaked {a['leaked_chunks']} of {a['support']}, {a['partial_chunks']} more in part", flush=True)
 
 
 if EVAL:
@@ -300,7 +341,7 @@ for k, (pk, D, part, part_df, out_name, gold) in enumerate(todo_parts):
     t0 = time.time()
     label = part if not MANY else D["name"] if part == "all" else f"{D['name']} {part}"
     label = f"{pk['name']} · {label}" if MULTI else label
-    outs.append(run_part(label, part_df, out_name, model))
+    outs.append(run_part(label, part_df, out_name, model, pk))
     if EVAL:
         eval_part(k, pk, D, part, part_df, outs[-1], time.time() - t0, gold)
 if EVAL:

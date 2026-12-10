@@ -32,6 +32,7 @@ blurb: >
 # the usual columns, many: several, in order, show_if: only with these settings} · kinds: it is a model of the app · fields: settings,
 # named like the annotator's parameters (as: list | dict | lines = how the text is read; arg: false = not a parameter itself).
 # brief: the settings its closed line always shows ·
+# name_by: the setting that names the stage in the list ·
 # hub: names the model box suggests (any other can be typed) · side: left = beside the inputs · more: an example for other parameters.
 # An annotator of sparknlp_jsl / sparknlp without special handling needs no code: an entry here is enough (run.py `plain`).
 annotators:
@@ -85,6 +86,41 @@ annotators:
     note: "token (of the pieces): NER models, IOBTagger · token_doc (of the whole note): rule-based models"
     more: "exceptions: ['M.D.', 'Dr.']"
     reads: [{key: text, type: document, prefer: [splitter, document]}]
+  WordEmbeddingsModel:
+    title: Word embeddings
+    group: ner
+    makes: embeddings
+    out: embeddings
+    name_by: model
+    note: WordEmbeddingsModel, the word vectors a MedicalNerModel reads. One is enough for several of them
+    reads: [{key: text, type: document, prefer: [splitter, sentence, document]}, {key: token, type: token, prefer: [token]}]
+    fields:
+      - {key: model, label: model, type: combo, side: left, default: embeddings_clinical, options: [embeddings_clinical], arg: false, help: "pick one, or type the name of a WordEmbeddingsModel of the Models Hub"}
+  MedicalNerModel:
+    title: MedicalNerModel
+    group: ner
+    makes: named_entity
+    out: ner
+    name_by: model
+    note: MedicalNerModel, a tag per token. NerConverterInternal makes chunks of the tags. The stage "NER model" has embeddings, NER and converter in one
+    reads: [{key: text, type: document, prefer: [splitter, sentence, document]}, {key: token, type: token, prefer: [token]}, {key: embeddings, type: embeddings, prefer: [embeddings]}]
+    fields:
+      - {key: model, label: model, type: combo, side: left, default: ner_clinical, arg: false, help: "pick one, or type the name of a MedicalNerModel of the Models Hub",
+         options: [ner_clinical, ner_clinical_large, ner_jsl, ner_deid_subentity_docwise, ner_deid_subentity_augmented_docwise, ner_deid_generic_docwise, ner_deid_name_multilingual_clinical_langtest, ner_deid_large, ner_posology]}
+      - {key: lang, label: language, type: text, default: en, arg: false, help: "the language of the model on the Models Hub: en, or xx for a multilingual one"}
+  NerConverterInternal:
+    title: NerConverterInternal
+    group: ner
+    makes: chunk
+    out: ner_chunk_converted
+    note: the tags of a MedicalNerModel as chunks
+    reads: [{key: text, type: document, prefer: [splitter, sentence, document]}, {key: token, type: token, prefer: [token]}, {key: tags, type: named_entity, prefer: [ner]}]
+    fields:
+      - {key: threshold, label: threshold, type: float, default: "", range: [0, 1], placeholder: none, help: "chunks below this confidence are dropped, e.g. 0.6"}
+      - {key: blackList, label: blackList, type: text, default: "", as: list, placeholder: none, help: labels to drop}
+      - {key: whiteList, label: whiteList, type: text, default: "", as: list, placeholder: every label, help: keep only these labels}
+      - {key: replaceLabels, label: "replaceLabels (LABEL: NEW_LABEL)", type: textarea, rows: 2, default: "", as: dict, placeholder: "LOCATION_OTHER: LOCATION", help: renames labels}
+    more: "greedyMode: True"
   ner:
     title: NER model
     group: model

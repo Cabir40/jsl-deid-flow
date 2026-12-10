@@ -20,7 +20,11 @@ export interface Job {
   progress: Progress | null; result: string | null; error: string | null; flow?: { flow: string; node: string } | null;
   metrics?: { loss: [number, number][]; eval_f1: [number, number][]; total_steps: number | null } | null;
   log?: string; resources?: Res[]; example?: any; audit?: any[];
+  /** a favourite: listed first, can't be deleted */
+  pinned?: boolean;
 }
+/** what deleting a job does: why it can't be (problem), and the flow boxes that show it (again: Run flow would run the box again) */
+export interface JobDelete { name: string; label: string; step: string; size: number; problem: string | null; report: string | null; flows: { flow: string; box: string; again: boolean }[] }
 export interface Artifact { id: string; kind: string; ref: string; source: "config" | "app"; origin: "config" | "library" | "app"; path: string | null; exists: boolean | null; detail: string; size?: number | null; from?: string | null }
 export interface InputSpec { key: string; kinds: string[]; min: number; max: number; role: string | null }
 /** a stage's setting, from its stage.yaml (default: already from config.yaml where it says default_from) */
@@ -30,11 +34,13 @@ export interface StageSpec { label: string; title: string; group: string; step: 
   inputs: InputSpec[]; fields: StageField[]; rule_type?: string; uploads?: string[];
   /** Custom Pipeline: the annotators its list of stages can hold */
   annotators?: Record<string, Annotator> }
+/** a list of stages to start a custom pipeline from; hub: name in the app -> Models Hub name; yours: saved by you */
+export interface PTemplate { key: string; label: string; description: string; example?: string; hub?: Record<string, string>; stages: PStage[]; yours: boolean }
 export interface AnnField extends StageField { for?: string[]; side?: string }
-export interface Annotator { title?: string; group: string; makes: string; out?: string; note?: string; brief?: string[]; more?: string; hub?: string[]; kinds?: string[]; fields?: AnnField[];
+export interface Annotator { title?: string; group: string; makes: string; out?: string; note?: string; name_by?: string; brief?: string[]; more?: string; hub?: string[]; kinds?: string[]; fields?: AnnField[];
   reads?: { key: string; type: string; prefer?: string[]; many?: boolean; show_if?: Record<string, any[]> }[] }
 /** a custom pipeline of the app (server/pipelines.py): its definition, and how it stands to what was built */
-export interface PipeInfo { name: string; description: string; stages: number; models: { kind: string; ref: string }[]; state: "new" | "built" | "edited" | "older"; busy: "building" | "queued" | null; changed: string[];
+export interface PipeInfo { name: string; description: string; stages: number; models: { kind: string; ref: string; rule: boolean }[]; state: "new" | "built" | "edited" | "older"; busy: "building" | "queued" | null; changed: string[];
   problems: string[]; built: number | null; labels: string[]; flows: string[]; job: { name: string; status: string } | null; saved: number | null;
   score: { f1: number | null; found: number | null; dataset: string; notes: number; job: string; time: number } | null }
 /** a stage of a saved custom pipeline, with the files of its model */
@@ -57,15 +63,26 @@ export interface Settings { home: string; license: LicenseStatus; aws: { present
 export interface LibItem { kind: string; name: string; path?: string; ref?: string; size?: number; source: any; added: string; note?: string; exists: boolean; abs_path: string | null; relinked?: any }
 export interface ConfigState { path: string; raw: string; mtime: number; values: any; backups: { name: string; time: number; size: number }[] }
 export interface EvalScore { label: string; support: number; found: number | null; R: number | null; P: number | null; F1: number | null;
-  F1_exact: number | null; n_pred: number; leaked_chunks: number; leaked_tokens: number; leaked_chars: number }
+  F1_exact: number | null; n_pred: number; leaked_chunks: number; leaked_tokens: number; leaked_chars: number;
+  /** share of the chunks with every letter and digit masked · chunks masked in part · words of the ground-truth chunks */
+  masked: number | null; partial_chunks: number; tokens: number;
+  /** token level, the row ALL: macro average and "PHI or not" */
+  macro_F1?: number | null; PHI_P?: number | null; PHI_R?: number | null; PHI_F1?: number | null }
+type Avg = { P: number | null; R: number | null; F1: number | null; support: number };
+/** one classification report of sklearn: the labels' rows and the averages (accuracy: the micro average is the accuracy) */
+export interface TokenReport { rows: { label: string; support: number; n_pred: number; P: number | null; R: number | null; F1: number | null; leaked_tokens: number | null }[];
+  averages: Partial<Record<"micro" | "macro" | "weighted", Avg>>; accuracy: boolean }
+/** how the evaluation report counts: tokens or chunks; tokens: with the label O in the metrics, with the B- / I- tags as separate labels */
+export interface EvalOpts { level: "token" | "chunk"; o: boolean; bio: boolean }
 export interface EvalDataset { k: number; name: string; kind: string; path: string; output?: string; notes: number; text_rebuilt: boolean; seconds: number;
-  gold_chunks: number; pred_chunks: number; raw_gold: Record<string, number>; raw_pred: Record<string, number>; scores: EvalScore[];
+  gold_chunks: number; pred_chunks: number; raw_gold: Record<string, number>; raw_pred: Record<string, number>; neutral?: number; /** a pre-annotation: the pipeline whose predictions are the ground truth */ truth_by?: string | null; scores: EvalScore[];
   errors: Record<string, number>; stem: string;
   pipeline?: string; dataset?: string;                    // several pipelines: which one made this entry
   averages?: Record<"macro" | "weighted", { P: number | null; R: number | null; F1: number | null; support: number }>;
-  confusion?: { labels: string[]; matrix: number[][] } }
+  confusion?: { labels: string[]; matrix: number[][] };
+  level: "token" | "chunk"; all_tokens?: number; reports?: Record<"labels" | "phi" | "raw", TokenReport> }
 export interface EvalReport { pipeline?: { kind: string; name: string }; pipelines?: { kind: string; name: string }[]; chunk_col?: string; label_map?: Record<string, string>; ignore?: string[];
-  datasets: EvalDataset[]; pending?: boolean }
+  datasets: EvalDataset[]; pending?: boolean; level?: "token" | "chunk" }
 export interface EvalError { status: string; doc_id: string; start: number; end: number; label: string; raw_label: string; text: string;
   source: string; other: string; left: string; right: string }
 export interface TrainingReport {
@@ -124,6 +141,9 @@ export const api = {
   catalog: () => req<Artifact[]>("/api/catalog"),
   jobs: (step?: string) => req<Job[]>("/api/jobs" + (step ? `?step=${e(step)}` : "")),
   job: (name: string, lines = 200) => req<Job>(`/api/jobs/${e(name)}?lines=${lines}`),
+  pinJob: (name: string, on: boolean) => req<{ name: string; pinned: boolean }>(`/api/jobs/${e(name)}/pin`, send("POST", { on })),
+  jobsDeleteCheck: (names: string[]) => req<{ jobs: JobDelete[] }>("/api/jobs/delete", send("POST", { names, check: true })),
+  jobsDelete: (names: string[]) => req<{ deleted: string[]; size: number }>("/api/jobs/delete", send("POST", { names })),
   stop: (name: string) => req<Job>(`/api/jobs/${e(name)}/stop`, send("POST")),
   version: () => req<{ build: string | null }>("/api/version"),
   columns: (kind: string, ref: string, source: string) =>
@@ -174,6 +194,9 @@ export const api = {
   ruleNotebook: (name: string) => req<{ cells: NbCell[] }>(`/api/rules/${e(name)}/notebook`),
   ruleDownloadUrl: (name: string, what: "model" | "notebook" | "zip") => `/api/rules/${e(name)}/download/${what}`,
   pipes: () => req<{ pipelines: PipeInfo[]; home: string }>("/api/pipelines"),
+  templates: () => req<{ templates: PTemplate[] }>("/api/pipeline-templates"),
+  templateSave: (b: { label: string; description: string; replace?: boolean; from?: string; stages?: PStage[]; example?: string }) => req<PTemplate>("/api/pipeline-templates", send("POST", b)),
+  templateDelete: (key: string) => req<{ deleted: string }>(`/api/pipeline-templates/${e(key)}`, { method: "DELETE" }),
   pipeGet: (name: string) => req<PipeDef>(`/api/pipelines/${e(name)}`),
   pipeSave: (d: PipeDef, was: string | null) => req<PipeDef>(`/api/pipelines/${e(d.name)}`, send("PUT", { ...d, was })),
   pipeDelete: (name: string) => req<{ deleted: string; built: boolean }>(`/api/pipelines/${e(name)}`, { method: "DELETE" }),
@@ -191,13 +214,14 @@ export const api = {
   info: (kind: string, ref: string, source: string) => req<{ kind: string; path: string | null; facts: [string, string][]; table: { title: string; columns: string[]; rows: any[][] } | null }>(`/api/info?kind=${e(kind)}&ref=${e(ref)}&source=${e(source)}`),
   labels: (ref: string, source: string, kind = "conll") => req<{ notes: number; tokens: number; labels: Record<string, number> }>(`/api/labels?ref=${e(ref)}&source=${e(source)}&kind=${e(kind)}`),
   pipelineLabels: (ref: string, source: string, kind: string) => req<{ ref: string; labels: string[]; seen: Record<string, number>; static: string[]; rules: number; note: string }>(`/api/pipeline-labels?ref=${e(ref)}&source=${e(source)}&kind=${e(kind)}`),
-  evalReport: (job: string) => req<EvalReport>(`/api/jobs/${e(job)}/eval`),
+  evalReport: (job: string, v: EvalOpts = { level: "token", o: false, bio: false }) => req<EvalReport>(`/api/jobs/${e(job)}/eval?level=${v.level}&o=${v.o}&bio=${v.bio}`),
+  evalTokensCsvUrl: (job: string, k: number) => `/api/jobs/${e(job)}/eval/${k}/tokens.csv`,
   evalErrors: (job: string, k: number, f: { status?: string; label?: string; q?: string; offset?: number; limit?: number }) =>
     req<{ total: number; counts: { status: Record<string, number>; label: Record<string, number> }; rows: EvalError[] }>(
       `/api/jobs/${e(job)}/eval/${k}/errors?status=${e(f.status || "")}&label=${e(f.label || "")}&q=${e(f.q || "")}&offset=${f.offset || 0}&limit=${f.limit || 200}`),
   evalErrorsCsvUrl: (job: string, k: number) => `/api/jobs/${e(job)}/eval/${k}/errors.csv`,
   jobReport: (job: string, offset = 0, limit = 300) => req<{ columns: string[]; total: number; rows: string[][] }>(`/api/jobs/${e(job)}/report?offset=${offset}&limit=${limit}`),
-  evalXlsxUrl: (job: string) => `/api/jobs/${e(job)}/eval.xlsx`,
+  evalXlsxUrl: (job: string, v: EvalOpts) => `/api/jobs/${e(job)}/eval.xlsx?o=${v.o}&bio=${v.bio}`,
   modelLabels: (ref: string, source: string) => req<{ ref: string; labels: string[] }>(`/api/model-labels?ref=${e(ref)}&source=${e(source)}`),
   writeMapped: (body: { ref: string; source: string; label_map: Record<string, string>; output: string }) => req<{ tags_changed: number; path: string }>("/api/labels/write", send("POST", body)),
   configEdit: () => req<ConfigState>("/api/config/edit"),

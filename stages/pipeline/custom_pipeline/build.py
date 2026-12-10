@@ -144,7 +144,7 @@ def check(stages: list, types: dict, arts: dict, hub: dict) -> list[str]:
                     say(f"input {c}: no stage above makes it")
                 elif made[c][0] != r["type"]:
                     say(f"input {c} is a {made[c][0]} column, not {r['type']}")
-                elif t.get("kinds") and r["key"] == "token" and made[c][1] != ins.get("text"):
+                elif r["key"] == "token" and any(x["key"] == "text" for x in t["reads"]) and made[c][1] != ins.get("text"):
                     say(f"{c} holds the tokens of {made[c][1]}, not of {ins.get('text')}")
         out = s.get("out")
         if not COL_RE.match(str(out or "")) or out == "text":
@@ -204,7 +204,7 @@ def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict,
         stages.append({**s, "args": args})
     if sum(PT.type_of(m.get("pretrained") or "") == PT.type_of("zeroshot_multitask") for m in models.values()) > 1:
         raise ValueError("only one zero-shot multitask model fits in a pipeline")
-    names = [m["name"] for m in models.values()]
+    names = [s["args"]["model"] for s in stages if s["type"] == "MedicalNerModel"] + [m["name"] for m in models.values()]
     return {"output": out, "stages": stages, "models": models, "example": str(P.get("example") or "").strip()}, \
         f"custom pipeline {out} ({len(stages)} stages: {', '.join(names[:4])}{f' + {len(names) - 4} more' if len(names) > 4 else ''})"
 

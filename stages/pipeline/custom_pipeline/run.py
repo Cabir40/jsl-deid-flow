@@ -3,6 +3,7 @@ its base; saved to models/pipelines/<output> and tested on an example note.
 
 Each stage reads columns of the stages above it and makes one column:
   text      DocumentAssembler, SentenceDetectorDLModel / SentenceDetector, InternalDocumentSplitter, Tokenizer
+  NER       WordEmbeddingsModel, MedicalNerModel, NerConverterInternal, each as its own stage
   models    ModernBERT (steps/bertstage.py), NER models, yours or pretrained (steps/nermodel.py), rule-based models (steps/common.py)
   chunks    ChunkMergeModel: merges chunk columns, drops and renames labels
   outputs   IOBTagger, LightDeIdentification
@@ -18,6 +19,7 @@ import csv
 import json
 import time
 
+from deidflow import pretrained as PT
 from steps import bertstage
 from steps import nermodel as NM
 from steps.common import EXAMPLE_NOTE, C, load_job, rule_approach, save_json, start_spark
@@ -36,7 +38,7 @@ text_stages = []                                             # document / token 
 labels, sources = {}, {}                                     # chunk column -> its labels / the ner_source values of its chunks
 
 
-NOT_SET = ("detector", "model", "priority")                  # settings of the list that are no parameters of the annotator
+NOT_SET = ("detector", "model", "lang", "priority")                  # settings of the list that are no parameters of the annotator
 
 
 def setter(k):
@@ -57,7 +59,9 @@ for i, s in enumerate(P["stages"], 1):                       # a wrong parameter
 
 # ---- one function per kind of stage: -> its fitted Spark stages
 def fit(a):
-    return Pipeline(stages=text_stages + [a]).fit(empty).stages[-1] if isinstance(a, Estimator) else a
+    """an approach is fitted behind the text stages; a converter behind everything so far (it reads a model's tags)"""
+    behind = stages if type(a).__name__ == "NerConverterInternal" else text_stages
+    return Pipeline(stages=[*behind, a]).fit(empty).stages[-1] if isinstance(a, Estimator) else a
 
 
 def columns(s):
@@ -84,6 +88,27 @@ def sentences(s):
     if a is None:
         raise SystemExit(f"Error: {name}: the JSL Models Hub has no such SentenceDetectorDLModel (check the name)")
     return plain(s, a)
+
+
+def hub(s):
+    """a pretrained annotator by its Models Hub name: word embeddings, MedicalNerModel"""
+    cls, name, lang = annotator_class(s), s["args"]["model"], s["args"].get("lang") or "en"
+    a = cls.pretrained(name, lang, "clinical/models")
+    if a is None:
+        raise SystemExit(f"Error: {name} ({lang}): the JSL Models Hub has no such {cls.__name__} for this licence and version (check the name and the language)")
+    if s["type"] == "MedicalNerModel":
+        labels[s["out"]] = {str(c).split("-", 1)[1] for c in a.getClasses() if "-" in str(c)}
+    st = plain(s, a)
+    report[-1] = (*report[-1][:3], " · ".join(filter(None, [name, report[-1][3]])))
+    return st
+
+
+def converter(s):
+    white, black, new = (s["args"].get(k) or () for k in ("whiteList", "blackList", "replaceLabels"))
+    labels[s["out"]] = {dict(new).get(x, x) for x in labels.get(s["in"]["tags"], ()) if x not in black and (not white or x in white)}
+    sources[s["out"]] = [s["out"]]
+    found.append(s["out"])
+    return plain(s)
 
 
 def splitter(s):
@@ -149,7 +174,8 @@ def rules(s, m):
 
 
 # ---- the stages, top to bottom
-SPECIAL = {"SentenceDetector": sentences, "InternalDocumentSplitter": splitter, "ChunkMergeModel": merger}
+SPECIAL = {"SentenceDetector": sentences, "InternalDocumentSplitter": splitter, "ChunkMergeModel": merger, "WordEmbeddingsModel": hub, "MedicalNerModel": hub,
+           "NerConverterInternal": converter}
 TEXT = ("DocumentAssembler", "SentenceDetector", "InternalDocumentSplitter", "Tokenizer")
 found = []                                                   # the models' chunk columns
 for s in P["stages"]:
@@ -168,7 +194,7 @@ print("\n".join(f"  {i:>2} {a:<34} {b} -> {c}" for i, (a, b, c, _) in enumerate(
 pm = PipelineModel(stages=stages)
 pm.write().overwrite().save(str(out))
 labs = sorted(labels["ner_chunk"])
-save_json(out / "custom.json", {"labels": labs, "example": P.get("example") or "", "unknown": sum(str(m.get("pretrained")).endswith(("_parser", "_matcher")) for m in P["models"].values()), "rules": [m["name"] for m in P["models"].values() if m.get("rules")],
+save_json(out / "custom.json", {"labels": labs, "example": P.get("example") or "", "unknown": sum((PT.type_of(m.get("pretrained") or "") or ("",))[0] in PT.RULES for m in P["models"].values()), "rules": [m["name"] for m in P["models"].values() if m.get("rules")],
                                 "stages": [{k: v for k, v in s.items() if k != "args"} for s in P["stages"]]})
 with open(job / "report.csv", "w", newline="", encoding="utf-8") as f:
     w = csv.writer(f)

@@ -69,7 +69,9 @@ export function StagePage({ stage, item = "" }: { stage: string; item?: string }
   const [sel, setSel] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [all, reload] = usePoll(() => api.jobs(spec?.step || stage), 3000, [stage, spec?.step]);
-  const jobs = useMemo(() => all && all.filter((j) => j.step === (spec?.step || stage) && (spec?.hidden || stageOfJob(cfg, j) === stage) && (!item || j.params?.output === item)), [all, cfg, spec, stage, item]);   // only this stage's
+  const [gone, setGone] = useState<string[]>([]);          // deleted just now: not in the list read before
+  const onGone = (n: string[]) => { setGone((g) => [...g, ...n]); setSel((s) => (s && n.includes(s) ? null : s)); reload(); };
+  const jobs = useMemo(() => all && all.filter((j) => !gone.includes(j.name) && j.step === (spec?.step || stage) && (spec?.hidden || stageOfJob(cfg, j) === stage) && (!item || j.params?.output === item)), [all, cfg, spec, stage, item, gone]);   // only this stage's
   useEffect(() => { const g = handed(stage); setParams({ ...defaults(stage, cfg), ...g.params }); setInputs(g.inputs || {}); setSel(null); }, [stage, cfg?.path]);   // eslint-disable-line
   useEffect(() => { setSel(null); }, [item]);
   useEffect(() => { if (!sel && jobs?.length) setSel(jobs[0].name); }, [jobs, sel]);
@@ -111,8 +113,8 @@ export function StagePage({ stage, item = "" }: { stage: string; item?: string }
         </div>
       </div>}
       <div className="card mt"><header><span className="t">{spec.step === "rule_based" || stage === "custom_pipeline" ? "Builds" : "Jobs"}</span><span className="m">{item || `${spec.label} only`} · {jobs?.length ?? "…"}</span></header>
-        <JobsTable jobs={jobs} sel={sel} onPick={setSel} /></div>
-      {sel && <div className="mt"><JobDetail key={sel} name={sel} /></div>}
+        <JobsTable key={stage} jobs={jobs} sel={sel} onPick={setSel} onGone={onGone} onChange={reload} /></div>
+      {sel && <div className="mt"><JobDetail key={sel} name={sel} onGone={onGone} /></div>}
       {stage === "prediction" && <PreannotationBrowser />}
     </div>
   );
@@ -122,16 +124,21 @@ export function StagePage({ stage, item = "" }: { stage: string; item?: string }
 export function JobsPage({ name }: { name?: string }) {
   const { jobs, go, cfg } = useApp();
   const [step, setStep] = useState("all");
-  const shown = useMemo(() => (jobs || []).filter((j: Job) => step === "all" || j.step === step), [jobs, step]);
+  const [fav, setFav] = useState(false);
+  const [gone, setGone] = useState<string[]>([]);
+  const here = useMemo(() => (jobs || []).filter((j: Job) => !gone.includes(j.name)), [jobs, gone]);
+  const shown = useMemo(() => here.filter((j: Job) => (step === "all" || j.step === step) && (!fav || j.pinned)), [here, step, fav]);
+  const onGone = (n: string[]) => { setGone((g) => [...g, ...n]); if (name && n.includes(name)) go("#/jobs"); };
   return (
     <div className="scroll">
-      <div className="head"><h1>All jobs</h1><span className="sub">runs/ · {jobs?.length ?? "…"} jobs</span></div>
+      <div className="head"><h1>All jobs</h1><span className="sub">runs/ · {jobs ? here.length : "…"} jobs</span></div>
       <div className="card">
-        <header><span className="t">Jobs</span><span className="spacer" /><div style={{ width: 180 }}>
+        <header><span className="t">Jobs</span><span className="spacer" />
+          <span className="seg"><a className={!fav ? "on" : ""} onClick={() => setFav(false)}>all</a><a className={fav ? "on" : ""} onClick={() => setFav(true)}>★ favorites {here.filter((j) => j.pinned).length}</a></span><div style={{ width: 180 }}>
           <Select value={step} options={["all", ...new Set(Object.values(cfg?.stages || {}).map((s) => s.step)), "flow_run", "build_many", "pipeline_try", "pipeline_notebook", "notebook", "fetch", "update_libs"]} onChange={setStep} /></div></header>
-        <div style={{ maxHeight: name ? 300 : undefined, overflow: "auto" }}><JobsTable jobs={jobs ? shown : null} sel={name} onPick={(n) => go(`#/jobs/${n}`)} /></div>
+        <div style={{ maxHeight: name ? 300 : undefined, overflow: "auto" }}><JobsTable jobs={jobs ? shown : null} sel={name} onPick={(n) => go(`#/jobs/${n}`)} onGone={onGone} empty={fav ? "No favorites here yet: click ☆ next to a job." : undefined} /></div>
       </div>
-      {name && <div className="mt"><JobDetail key={name} name={name} /></div>}
+      {name && <div className="mt"><JobDetail key={name} name={name} onGone={onGone} /></div>}
     </div>
   );
 }
