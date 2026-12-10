@@ -145,13 +145,18 @@ has no login, so anyone who can open the app can also get this token: keep both 
 
 ## Quick start without Docker
 
+With conda, no root needed (tested on Amazon Linux 2023). `docker/requirements.txt` has the versions the app is tested with; Java 11 comes
+from conda. `unzip` must be installed (bun's installer uses it).
+
 ```bash
-git clone https://github.com/Cabir40/jsl-deid-flow.git && cd jsl-deid-flow
-python3.10 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt
-pip install spark-nlp==<version> spark-nlp-jsl==<version> --extra-index-url https://pypi.johnsnowlabs.com/<SECRET>
-                                    # versions and SECRET come with your licence JSON
-./run.sh --host 127.0.0.1           # builds the web app the first time (needs bun), serves it on :8501
+git clone https://github.com/Cabir40/jsl-deid-flow.git && cd jsl-deid-flow      # then fill in secrets/license.json (see The licence)
+conda create -y -n deidflow -c conda-forge python=3.10 openjdk=11 && conda activate deidflow
+pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+pip install -r docker/requirements.txt nbclient ipykernel openpyxl onnxruntime
+k() { python -c "import json,sys; print(json.load(open('secrets/license.json'))[sys.argv[1]])" "$1"; }
+pip install "spark-nlp==$(k PUBLIC_VERSION)" "spark-nlp-jsl==$(k JSL_VERSION)" --extra-index-url "https://pypi.johnsnowlabs.com/$(k SECRET)"
+curl -fsSL https://bun.sh/install | bash      # builds the web app
+./run.sh --host 127.0.0.1                     # serves it on :8501; next time: conda activate deidflow && ./run.sh --host 127.0.0.1
 ```
 
 Options: `PORT=8600 ./run.sh`, `BUILD=1 ./run.sh` (rebuild the web app). Set `DEIDFLOW_HOME=/some/folder` to keep the
