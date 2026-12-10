@@ -4,6 +4,7 @@ import { AppCtx } from "./components/ui";
 import { FlowPage } from "./flow/FlowPage";
 import { LibraryPage } from "./pages/library";
 import { ConfigPage } from "./pages/config";
+import { UpdateApp } from "./components/update";
 import { JobsPage, Overview, StagePage } from "./pages/pages";
 import { stageOfJob, stagePage } from "./stages";
 import { usePoll } from "./util";
@@ -105,6 +106,8 @@ export function App() {
           {nav("#/jobs", "≡", "All jobs", jobs?.length, true)}
           {nav("#/data", "◫", "Data & models")}
           {nav("#/config", "⚙", "Config", cfg && cfg.ok !== cfg.total ? "!" : undefined)}
+          <UpdateApp nav={(onClick, badge) => <a className="nav" href="#" title="Update the app: pull the latest commit" onClick={(e) => { e.preventDefault(); onClick(); }}>
+            <span className="n">⟳</span><span className="lbl">Update</span>{badge ? <span className="badge" title={`${badge} new commit(s)`}>{badge}</span> : null}</a>} />
           <div className="foot">
             <span className="tg" title="expand / collapse" onClick={() => setWide(!wide)}>{slim ? "»" : "«"}</span>
             <span className="txt">{sys ? `${sys.cpus} vCPU · ${sys.ram_total_gb?.toFixed(0)} GB` : ""}</span>

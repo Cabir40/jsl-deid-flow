@@ -23,6 +23,10 @@ export interface Job {
   /** a favourite: listed first, can't be deleted */
   pinned?: boolean;
 }
+export interface Commit { hash: string; time: number; author: string; subject: string }
+/** this install's git state (server/appupdate.py) */
+export interface AppVersion { git: boolean; docker?: boolean; why?: string; branch?: string; head?: Commit; upstream?: string | null; behind?: number; ahead?: number;
+  new?: Commit[]; files?: string[]; dirty?: string[]; running?: string[]; fetched?: number; error?: string | null }
 /** what deleting a job does: why it can't be (problem), and the flow boxes that show it (again: Run flow would run the box again) */
 export interface JobDelete { name: string; label: string; step: string; size: number; problem: string | null; report: string | null; flows: { flow: string; box: string; again: boolean }[] }
 export interface Artifact { id: string; kind: string; ref: string; source: "config" | "app"; origin: "config" | "library" | "app"; path: string | null; exists: boolean | null; detail: string; size?: number | null; from?: string | null }
@@ -141,6 +145,8 @@ export const api = {
   catalog: () => req<Artifact[]>("/api/catalog"),
   jobs: (step?: string) => req<Job[]>("/api/jobs" + (step ? `?step=${e(step)}` : "")),
   job: (name: string, lines = 200) => req<Job>(`/api/jobs/${e(name)}?lines=${lines}`),
+  appVersion: (fetch = false) => req<AppVersion>(`/api/app/version?fetch=${fetch}`),
+  appUpdate: () => req<{ pulled: number; from?: string; to: string; web: boolean; notes: string[] }>("/api/app/update", send("POST", {})),
   pinJob: (name: string, on: boolean) => req<{ name: string; pinned: boolean }>(`/api/jobs/${e(name)}/pin`, send("POST", { on })),
   jobsDeleteCheck: (names: string[]) => req<{ jobs: JobDelete[] }>("/api/jobs/delete", send("POST", { names, check: true })),
   jobsDelete: (names: string[]) => req<{ deleted: string[]; size: number }>("/api/jobs/delete", send("POST", { names })),

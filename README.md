@@ -159,6 +159,10 @@ curl -fsSL https://bun.sh/install | bash      # builds the web app
 ./run.sh --host 127.0.0.1                     # serves it on :8501; next time: conda activate deidflow && ./run.sh --host 127.0.0.1
 ```
 
+To get a newer version later: **⟳ Update** in the side menu shows the new commits and pulls them (fast-forward only), rebuilds
+the web app and restarts the server; not while a job runs, and not over files you changed in the checkout. In Docker:
+`git pull`, then `docker compose up -d --build`.
+
 Options: `PORT=8600 ./run.sh`, `BUILD=1 ./run.sh` (rebuild the web app). Set `DEIDFLOW_HOME=/some/folder` to keep the
 app's data outside the repo (default: this folder: `models/`, `data/`, `runs/`, … with their contents kept out of git).
 

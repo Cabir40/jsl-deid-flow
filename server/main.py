@@ -139,6 +139,26 @@ def stop_job(name: str):
     return JI.summary(c, job)
 
 
+@app.get("/api/app/version")
+def app_version(fetch: bool = False):
+    """this install's git state: its commit, the remote's new commits, local changes, running jobs (fetch: ask the remote now)"""
+    from . import appupdate
+    return appupdate.status(fetch)
+
+
+@app.post("/api/app/update")
+def app_update():
+    """pull the remote's new commits (fast-forward only), rebuild the web app, restart the server"""
+    from . import appupdate
+    try:
+        r = appupdate.update()
+    except (ValueError, RuntimeError) as e:
+        bad(e)
+    if r["pulled"]:
+        appupdate.restart()
+    return r
+
+
 @app.post("/api/jobs/{name}/pin")
 def pin_job(name: str, body: dict = Body(...)):
     """{on}: a favourite or not"""
