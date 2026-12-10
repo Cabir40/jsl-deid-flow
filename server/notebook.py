@@ -24,6 +24,7 @@ from . import flows as F
 from . import labels as LB
 from . import stages as S
 import stages as REG  # noqa: E402
+from stages.pipeline.custom_pipeline.build import rename_model  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parents[1]
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,150}\.ipynb$")
@@ -98,6 +99,9 @@ def _suffixed(flow: dict, sfx: str) -> dict:
         p["output"] = out + sfx
         for d in made:
             if d["ref"] in ren:
+                for e in flow["edges"]:
+                    if e["from"] == d["id"] and nodes.get(e["to"], {}).get("stage") == "custom_pipeline":
+                        rename_model(nodes[e["to"]].get("params"), d["kind"], d["ref"], ren[d["ref"]])
                 renamed[d["ref"]] = ren[d["ref"]]
                 d["ref"] = ren[d["ref"]]
     return flow

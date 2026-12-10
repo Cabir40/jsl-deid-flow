@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 
+from server.rules import mark_built
 from steps.common import EXAMPLE_NOTE, load_job, rule_approach, save_json, start_spark
 
 job, P, cfg = load_job()
@@ -31,6 +32,7 @@ model = Pipeline(stages=[DocumentAssembler().setInputCol("text").setOutputCol("d
 fitted = model.stages[-1]
 if not rs.get("model"):                                      # an uploaded model is already there
     fitted.write().overwrite().save(str(rdir / "model"))
+    mark_built(rdir, rs)
 print(f"saved {type(fitted).__name__} -> {rdir / 'model'} ({time.time() - t0:.0f} s)", flush=True)
 
 row = model.transform(spark.createDataFrame([[text]]).toDF("text")).select("entities").collect()[0]

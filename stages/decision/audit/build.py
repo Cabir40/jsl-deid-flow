@@ -5,7 +5,7 @@ from __future__ import annotations
 def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict, str]:
     guard = inputs.get("guard") or []
     if not guard and not cfg["models"].get("guard"):
-        raise ValueError("no guard model yet: connect a DecisionModel (Pretrained models), or upload one")
+        raise ValueError("no nano guard model yet: upload one, or use PHI leak check · PHI Guard")
     ds = [{"name": a["ref"], "kind": "conll" if a["kind"] == "conll" else "preannotation", "path": a["path"]}
           for a in inputs["datasets"]]
     sp = {"datasets": ds, "size": int(P.get("size") or 1200), "overlap": int(P.get("overlap") or 200),

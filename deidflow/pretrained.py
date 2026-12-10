@@ -14,7 +14,10 @@ TYPES = [("multitask", re.compile(r"^zeroshot_multitask"), "zero-shot multitask"
          ("zero_shot", re.compile(r"^zeroshot_ner"), "zero-shot NER"),
          ("flashbert", re.compile(r"^flashbert_token_classifier_ner"), "FlashBERT"),
          ("bert_ner", re.compile(r"^bert_token_classifier_ner"), "BERT NER"),
-         ("ner", re.compile(r"^ner_"), "clinical NER")]
+         ("ner", re.compile(r"^ner_"), "clinical NER"),
+         ("hub_regex", re.compile(r"^(email|url|ip|date)_matcher$"), "regex matcher"),        # ready rule models: the text alone
+         ("hub_rules", re.compile(r"^[a-z0-9_]+_(matcher|parser)$"), "rule model")]            # contextual parsers, text matchers: + tokens
+RULES = ("hub_regex", "hub_rules")
 REF_RE = re.compile(r"^[A-Za-z0-9_.-]{3,200}$")
 
 
@@ -25,8 +28,8 @@ def type_of(name: str) -> tuple[str, str] | None:
 
 def check(name: str) -> str:
     if not REF_RE.match(name or "") or not type_of(name):
-        raise ValueError("a JSL Models Hub NER model name that starts with zeroshot_ner, zeroshot_multitask, ner_, "
-                         "flashbert_token_classifier_ner or bert_token_classifier_ner, e.g. zeroshot_ner_deid_subentity_merged_large")
+        raise ValueError("a JSL Models Hub name: an NER model (it starts with ner_, zeroshot_ner, zeroshot_multitask, "
+                         "flashbert_token_classifier_ner or bert_token_classifier_ner) or a rule model (it ends with _parser or _matcher)")
     return name
 
 

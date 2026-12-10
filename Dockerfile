@@ -34,7 +34,7 @@ RUN --mount=type=secret,id=jsl_license,required=true \
     S=$(k SECRET); pip install "spark-nlp==$(k PUBLIC_VERSION)" "spark-nlp-jsl==$(k JSL_VERSION)" \
         --extra-index-url "https://pypi.johnsnowlabs.com/$S" 2>&1 | sed "s#$S#***#g"
 # notebooks of a flow run in the app's Python: the Notebook job (nbclient + an IPython kernel) and JupyterLab (port 8888)
-RUN pip install nbclient ipykernel jupyterlab openpyxl
+RUN pip install nbclient ipykernel jupyterlab openpyxl onnxruntime
 WORKDIR /app
 COPY deidflow/ deidflow/
 COPY server/ server/

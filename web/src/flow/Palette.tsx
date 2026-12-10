@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, type Artifact, type Config, type FlowNode } from "../api";
 import { Modal, Select, TextIn, useApp } from "../components/ui";
 import { KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL } from "../stages";
+import { typeFor } from "../pipeline";
 
 export const DND = "application/x-deidflow-item";
 type Item = { ref: string; source: "config" | "app" };
@@ -13,12 +14,12 @@ const GROUPS: { key: string; label: string; kinds: string[]; box?: string; hub?:
   { key: "pre", label: "Pre-annotations", kinds: ["preannotation"], box: "preannotation" },
   { key: "pipeline", label: "Pipelines", kinds: ["base_pipeline", "pipeline"], box: "pipeline", hub: "base_pipeline" },
   { key: "ner", label: "NER models", kinds: ["pretrained", "bert", "ner"], box: "bert", hub: "pretrained" },
-  { key: "rules", label: "Rule-based models", kinds: ["rule_based"] },
-  { key: "decision", label: "Decision models", kinds: ["guard"] },
+  { key: "rules", label: "Rule-based models", kinds: ["rule_based", "pretrained"], hub: "pretrained" },
+  { key: "decision", label: "Decision models", kinds: ["phi_guard", "guard"] },
 ];
 /** the small tag on an item: what kind of model it is, where a group mixes them */
 const tag = (a: Artifact) => a.kind === "base_pipeline" ? "JSL" : a.kind === "bert" ? "ModernBERT"
-  : a.kind === "pretrained" || a.kind === "ner" ? (/zeroshot|zero-shot/i.test(a.detail) ? "zero-shot" : /flashbert/i.test(a.detail) ? "FlashBERT" : "medical") : a.kind === "guard" && /pretrained/.test(a.detail) ? "JSL" : "";
+  : a.kind === "pretrained" || a.kind === "ner" ? (/zeroshot|zero-shot/i.test(a.detail) ? "zero-shot" : /flashbert/i.test(a.detail) ? "FlashBERT" : "medical") : a.kind === "guard" ? "nano" : a.kind === "phi_guard" ? (a.detail.startsWith("DecisionModel") ? "JSL" : "PHI Guard") : "";
 
 /** the Flow's left panel in Edit mode: the inputs and outputs by name, and the stages; double-click or drag onto the canvas */
 export function Palette({ cfg, defs, addStage, addData }: { cfg: Config; defs: Record<string, FlowNode>; addStage: (s: string) => void;
@@ -47,7 +48,7 @@ export function Palette({ cfg, defs, addStage, addData }: { cfg: Config; defs: R
       </div>) : <>
         <input className="in" style={{ width: "100%", marginTop: 8 }} placeholder="find by name…" value={q} onChange={(e) => setQ(e.target.value)} />
         {GROUPS.map((g) => {
-          const its = g.kinds.flatMap((k) => (cat || []).filter((a) => a.kind === k && a.exists !== false && find(a)));
+          const its = g.kinds.flatMap((k) => (cat || []).filter((a) => a.kind === k && a.exists !== false && find(a) && (k !== "pretrained" || (typeFor(cfg, a) === "rules") === (g.key === "rules"))));
           if (q && !its.length) return null;
           const closed = !q && (shut[g.key] ?? its.length > 12);
           return <div key={g.key} className="psec">
@@ -87,12 +88,12 @@ function HubDialog({ kind0, onClose }: { kind0: string; onClose: () => void }) {
   return (
     <Modal title="Add from the JSL Models Hub" onClose={onClose}
       actions={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!ref.trim()} onClick={add}>Add</button></>}>
-      <div className="field"><label>what</label><Select value={kind} options={[{ value: "pretrained", label: "NER model (connect to Build Pipeline)" }, { value: "base_pipeline", label: "de-identification pipeline" }]} onChange={setKind} /></div>
+      <div className="field"><label>what</label><Select value={kind} options={[{ value: "pretrained", label: "NER or rule model (connect to a pipeline stage)" }, { value: "base_pipeline", label: "de-identification pipeline" }]} onChange={setKind} /></div>
       <div className="field mt"><label>Models Hub name</label>
         <input className="in" style={{ width: "100%" }} list="hub-names" value={ref} onChange={(e) => { setRef(e.target.value); setErr(null); }}
           placeholder={kind === "pretrained" ? "zeroshot_ner_deid_subentity_merged_large" : "clinical_deidentification_docwise_benchmark_optimized_v2"} />
         {kind === "pretrained" && <datalist id="hub-names">{HUB.map((h) => <option key={h} value={h} />)}</datalist>}
-        <div className="help">{kind === "pretrained" ? "zeroshot_ner… · zeroshot_multitask… · ner_… (clinical embeddings) · flashbert… · bert_token_classifier_ner…" : "a pretrained de-identification pipeline"} · downloaded with the licence on first use</div></div>
+        <div className="help">{kind === "pretrained" ? "zeroshot_ner… · zeroshot_multitask… · ner_… (clinical embeddings) · flashbert… · bert_token_classifier_ner… · rule models: …_parser, …_matcher" : "a pretrained de-identification pipeline"} · downloaded with the licence on first use</div></div>
       <div className="field mt"><label>name in the app</label><TextIn value={nm} onChange={setName} /></div>
       {err && <div className="errbox">{err}</div>}
     </Modal>

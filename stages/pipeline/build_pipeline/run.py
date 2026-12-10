@@ -28,7 +28,8 @@ import json
 import re
 import time
 
-from steps.common import EXAMPLE_NOTE, VENDOR, C, load_job, rule_approach, save_json, start_spark
+from steps.bertstage import bert_stage
+from steps.common import EXAMPLE_NOTE, C, load_job, rule_approach, save_json, start_spark
 
 job, P, cfg = load_job()
 out = C.place(cfg, "pipeline", P["output"])                  # models/pipelines/<name>
@@ -38,49 +39,11 @@ model = P.get("model")
 spark = start_spark(cfg)
 from pyspark.ml import PipelineModel  # noqa: E402
 from sparknlp.pretrained import PretrainedPipeline  # noqa: E402
-from sparknlp_jsl.annotator import AnnotationConverter  # noqa: E402
 
 t0 = time.time()
 base = PretrainedPipeline(b["name"], "en", "clinical/models").model if b["kind"] == "jsl" else PipelineModel.load(str(b["path"]))
 stages = list(base.stages)
 print(f"loaded {b['name']}: {len(stages)} stages ({time.time() - t0:.0f} s)", flush=True)
-
-
-def make_phi_ner_fn(model_dir, utils_dir=VENDOR, max_len=512, batch_size=16, min_conf=0.0, threads=None, quantize=False):
-    """AnnotationConverter function (04.5 cell 11): document annotations -> ModernBERT PHI chunks. Spark runs it in its
-    Python workers; the model is loaded there on first use and kept on the predict_phi module (once per worker)."""
-    model_dir, utils_dir = str(model_dir), str(utils_dir)
-
-    def phi_ner(annotations):
-        import sys
-        sys.path[:] = [p for p in sys.path if not p.endswith(".jar")]
-        import torch
-        if utils_dir not in sys.path:
-            sys.path.insert(0, utils_dir)
-        import predict_phi
-        from sparknlp.annotation import Annotation
-        if threads:
-            torch.set_num_threads(threads)
-        taggers = predict_phi.__dict__.setdefault("_SPARK_TAGGERS", {})
-        key = (model_dir, quantize)
-        if key not in taggers:
-            taggers.clear()
-            import transformers
-            transformers.utils.logging.disable_progress_bar()
-            tagger = predict_phi.PhiTagger(model_dir, max_len=max_len, batch_size=batch_size)
-            if quantize:
-                tagger.m = torch.ao.quantization.quantize_dynamic(tagger.m, {torch.nn.Linear}, dtype=torch.qint8)
-            taggers[key] = tagger
-        chunks = []
-        for doc in annotations:
-            for sp in taggers[key].predict(doc.result):
-                if sp["conf"] >= min_conf:
-                    chunks.append(Annotation(
-                        "chunk", doc.begin + sp["start"], doc.begin + sp["end"] - 1, sp["text"],
-                        {"entity": sp["label"], "confidence": str(sp["conf"]), "chunk": str(len(chunks)),
-                         "sentence": doc.metadata.get("sentence", "0"), "ner_source": "modernbert"}, []))
-        return chunks
-    return phi_ner
 
 
 def out_col(st):
@@ -103,15 +66,12 @@ if model:
             raise SystemExit(f"zero-shot stage {type(st).__name__} reads {ins}: not only stages 0-3, so it cannot be kept")
     if P.get("mode") == "keep_zero_shot" and not keep:
         print("no zero-shot stage in the base's NER block: same as replace", flush=True)
-    threads = int(C.threads(cfg, "spark_python_workers") or 1)
-    bert = (AnnotationConverter(f=make_phi_ner_fn(model["path"], min_conf=float(P.get("min_conf") or 0.0), threads=threads))
-            .setInputCol("splitter").setOutputCol("ner_deid_modernbert").setOutputAnnotatorType("chunk"))
+    bert = bert_stage(cfg, model, P.get("min_conf"))
     merger = stages[merger_i].copy().setInputCols(["ner_deid_modernbert"] + [out_col(st) for st in keep])
     if keep:
         merger = merger.setOrderingFeatures(["ChunkBegin"])     # on the same span the first column (ModernBERT) wins
     print("NER block replaced:\n" + "\n".join(f"  {4 + i:>2} {type(st).__name__:<32} -> {out_col(st)}"
                                               + ("   (kept)" if st in keep else "") for i, st in enumerate(block)), flush=True)
-    print(f"ModernBERT stage: {model['name']} ({model['path']}), torch threads per worker {threads}", flush=True)
     pm = PipelineModel(stages=stages[:4] + keep + [bert, merger] + stages[merger_i + 1:])
 else:
     pm = base
@@ -149,6 +109,7 @@ def add_ner_models(pm, models):
 def add_rule_stages(pm, rule_sets):
     """each rule set -> a fitted rule stage before the rule merger; the merger also reads its column"""
     from pyspark.ml import Pipeline
+    from server.rules import mark_built
     stages = list(pm.stages)
     cols = [out_col(st) for st in stages]
     mi = next((i for i, c in enumerate(cols) if c in ("deid_merged_ner_rulebased", "deid_merged_parse1")), None)
@@ -173,6 +134,7 @@ def add_rule_stages(pm, rule_sets):
         if rs.get("model"):                                          # an uploaded model is already there
             continue
         st.write().overwrite().save(str(rdir / "model"))
+        mark_built(rdir, rs)
         print(f"saved {type(st).__name__} -> {rdir / 'model'}", flush=True)
     merger = stages[mi].copy().setInputCols(list(stages[mi].getInputCols()) + new)
     print(f"rule merger {cols[mi]} reads them too ({len(merger.getInputCols())} rule columns)", flush=True)

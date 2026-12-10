@@ -40,7 +40,7 @@ def parse(step: str, text: str, params: dict | None = None) -> dict:
     out = {"progress": None, "metrics": None, "result": None, "error": None}
 
     import stages as REG                             # a stage's own parser: stages/<category>/<stage>/progress.py
-    mod = REG.progress_module(step) if step not in ("fetch", "notebook", "flow_run", "update_libs") else None
+    mod = REG.progress_module(step) if step not in ("fetch", "notebook", "flow_run", "update_libs", "build_many", "pipeline_try", "pipeline_notebook") else None
     if mod is not None:
         mod.parse(L, params, out)
 
@@ -74,6 +74,21 @@ def parse(step: str, text: str, params: dict | None = None) -> dict:
             a, b = int(m.group(1)), int(m.group(2))
             done = b if out["result"] else a - 1
             out["progress"] = {"done": done, "total": b, "pct": done / b, "text": f"{a}/{b} · {m.group(3)}"}
+
+    elif step == "build_many":
+        m, names = _last(re.compile(r"^\[build_many\] (\d+)/(\d+) · (.*)$"), L), (params or {}).get("pipelines") or []
+        out["result"] = step_result(step, L)
+        if m:
+            done = len(names) if " built" in (out["result"] or "") else int(m.group(1)) - 1
+            out["progress"] = {"done": done, "total": len(names), "pct": done / max(1, len(names)), "text": out["result"]}
+
+    elif step == "pipeline_notebook":
+        m = _last(re.compile(r"^cell (\d+)/(\d+)$"), L)
+        out["result"] = step_result(step, L)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2))
+            done = b if out["result"] else a - 1
+            out["progress"] = {"done": done, "total": b, "pct": done / b, "text": f"cell {a}/{b}"}
 
     elif step == "flow_run":
         st = _last(FLOW_STAGE, L)

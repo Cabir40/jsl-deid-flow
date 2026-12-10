@@ -18,7 +18,7 @@ SPECS = {k: {**{x: v[x] for x in ("label", "group", "step", "icon", "out", "hidd
          for k, v in REG.specs().items()}
 # shown in the palette, not runnable yet (stages/groups.yaml coming)
 COMING = {k: v["label"] for k, v in REG.coming().items()}
-KINDS = ["notes", "conll", "preannotation", "pipeline", "base_pipeline", "pretrained", "bert", "ner", "guard", "rule_based"]
+KINDS = ["notes", "conll", "preannotation", "pipeline", "base_pipeline", "pretrained", "bert", "ner", "guard", "phi_guard", "rule_based"]
 
 
 def public_specs(cfg: dict | None = None) -> dict:
@@ -42,7 +42,7 @@ def app_path(cfg: dict, kind: str, ref: str) -> Path:
     return {"pipeline": C.place(cfg, "pipeline", ref), "preannotation": C.place(cfg, "preannotation", f"{ref}.parquet"),
             "bert": C.place(cfg, "bert", ref, "model"), "conll": C.place(cfg, "conll", f"{ref}.conll"),
             "rule_based": C.place(cfg, "rule_based", ref), "notes": C.place(cfg, "notes", f"{ref}.csv"),
-            "ner": C.place(cfg, "ner", ref), "guard": C.place(cfg, "guard", ref)}[kind]
+            "ner": C.place(cfg, "ner", ref), "phi_guard": C.place(cfg, "phi_guard", ref)}[kind]
 
 
 def _app_exists(kind: str, p: Path) -> bool:
@@ -52,7 +52,7 @@ def _app_exists(kind: str, p: Path) -> bool:
         return (p.is_dir() and any(p.glob("*.parquet"))) or (p.is_file() and p.suffix == ".parquet")
     if kind == "bert":
         return (p / "config.json").exists()
-    if kind == "ner":
+    if kind == "ner" or kind == "phi_guard":
         return (p / "meta.json").exists()
     return p.exists() and (p.is_dir() or p.stat().st_size > 0)
 
@@ -132,11 +132,16 @@ def catalog(cfg: dict) -> list[dict]:
     for r in RU.listing():                                # rule sets: models/rule_based/<name>/rules.yaml
         p = C.place(cfg, "rule_based", r["name"], make=False)
         add("rule_based", r["name"], "app", p, (f"⚠ {r['error']}" if r.get("error") else
-            f"{r['type']} · {r['label']} · {r['size']} {r.get('unit') or ''}" + (" · model built" if (p / "model").exists() else "")))
+            f"{r['type']} · {r['label']} · {r['size']} {r.get('unit') or ''} · " + {"built": "built", "edited": "edited after its build", "new": "not built yet"}.get(r["state"], r["state"])))
     known = {str(C.resolve(cfg, v)) for v in guards.values()}
     for k, p in own("guard", C.app_outputs(cfg, "guard")).items():
         if str(p) not in known:
-            add("guard", k, "app", p, (f"pretrained {ner_meta(p)['hub']}" if ner_meta(p).get("hub") else "in models/decision") + (" · in use" if g and p == C.resolve(cfg, g) else ""))
+            add("guard", k, "app", p, "in models/decision" + (" · in use" if g and p == C.resolve(cfg, g) else ""))
+    for k, p in C.named(cfg, "models", "phi_guards").items():
+        add("phi_guard", k, "config", p, "PHI Guard (ONNX)")
+    for k, p in own("phi_guard", C.app_outputs(cfg, "phi_guard")).items():
+        m = ner_meta(p)
+        add("phi_guard", k, "app", p, f"DecisionModel {m['hub']}" if m.get("hub") else "PHI Guard (ONNX)", exists=bool(m) or (p / "model.onnx").exists())
     return items
 
 
@@ -145,7 +150,7 @@ def artifact(cfg: dict, kind: str, ref: str, source: str, cat: list[dict] | None
     for e in cat if cat is not None else catalog(cfg):
         if (e["kind"], e["ref"], e["source"]) == (kind, ref, source):
             return e
-    if source == "app" and kind in ("pipeline", "preannotation", "bert", "conll", "rule_based", "notes", "ner", "guard") and OUT_NAME_RE.match(str(ref or "")):
+    if source == "app" and kind in ("pipeline", "preannotation", "bert", "conll", "rule_based", "notes", "ner", "phi_guard") and OUT_NAME_RE.match(str(ref or "")):
         p = app_path(cfg, kind, ref)
         return {"id": f"app:{kind}:{ref}", "kind": kind, "ref": ref, "source": source, "path": str(p),
                 "exists": _app_exists(kind, p), "detail": "not made yet"}

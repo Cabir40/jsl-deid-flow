@@ -9,7 +9,5 @@ inputs: []
 fields:
   - {key: output, label: rule set, type: text, default: "", hide: true}
 blurb: >
-  TextMatcherInternal (notebooks 40 / 40.1): an exact list of words or phrases (hospital names, staff titles ...), one
-  chunk per match. A rule set of type phrases (models/rule_based/<name>/rules.yaml) is built into a fitted
-  TextMatcherInternalModel, saved next to its rules and tried on an example note; in the Flow, connect its box to Build
-  Pipeline to add it to a pipeline.
+  TextMatcherInternal (notebooks 40 / 40.1): a list of words or phrases (hospital names, staff titles ...). Make a model from text, CSV or JSON, with
+  one or several labels, or upload a saved one; Build fits it and tries it on an example note. In the Flow, connect its box to Build Pipeline.

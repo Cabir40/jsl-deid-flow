@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, type EvalDataset, type Job } from "../api";
 import { fmtDur, fmtTime, usePoll } from "../util";
+import { ExampleResult, Fold } from "./example";
 import { Chart, Pill, ProgressBar, Select, Spark, useApp } from "./ui";
 
-const STEP_NAME: Record<string, string> = { rule_based: "rule-based model", build_pipeline: "pipeline", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import", notebook: "notebook", split_data: "data split", merge_conll: "merge CoNLLs",
+const STEP_NAME: Record<string, string> = { rule_based: "rule-based model", build_pipeline: "pipeline", custom_pipeline: "custom pipeline", build_many: "build several", pipeline_try: "pipeline test", pipeline_notebook: "example notebook", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import", notebook: "notebook", split_data: "data split", merge_conll: "merge CoNLLs",
   train_spark_ner: "Spark NER training", label_filter: "label filter", label_checker: "label checker", update_libs: "library update", pretrained_ner: "pretrained NER", decision_model: "DecisionModel" };
 
 /** masked text: <LABEL> placeholders in blue */
@@ -13,6 +14,9 @@ export function Masked({ text }: { text: string }) {
 
 function paramText(k: string, v: any): string {
   if (v == null || v === "") return "—";
+  if ((k === "example" || k === "text") && typeof v === "string" && v.length > 90) return `${v.slice(0, 90).replace(/\s+/g, " ")}… (${v.length.toLocaleString()} characters)`;   // shown whole as the example note
+  if (k === "stages" && Array.isArray(v)) return v.map((x) => x.model?.ref || x.type).join(" → ");   // Custom Pipeline
+  if (k === "models" && typeof v === "object") return Object.values(v).map((x: any) => x.name).join(", ");
   if (Array.isArray(v)) return v.map((x) => (typeof x === "object" ? x.name ?? JSON.stringify(x) : String(x))).join(", ") || "—";
   if (typeof v === "object") return v.name ? `${v.kind ? v.kind + " · " : ""}${v.name}` : JSON.stringify(v);
   return String(v);
@@ -92,17 +96,15 @@ export function JobDetail({ name, lines = 300, extra = true }: { name: string; l
           {!res.length && <div className="note mt">no resource samples for this job (written every 5 s while it runs)</div>}
         </div>
       </div>
-      <div className="card mt">
-        <header><span className="t">log</span><span className="m">noise filtered · last {lines} lines</span><span className="spacer" />
-          <a className="link mono" href={`/api/jobs/${encodeURIComponent(job.name)}/log`} target="_blank" rel="noreferrer">full log ↗</a></header>
+      {extra && job.example && <ExampleResult ex={job.example} />}
+      <Fold id="log" title="log" meta={`noise filtered · last ${lines} lines`} right={<a className="link mono" href={`/api/jobs/${encodeURIComponent(job.name)}/log`} target="_blank" rel="noreferrer">full log ↗</a>}>
         <pre className="log" style={{ maxHeight: 380 }} ref={logRef}
           onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
           {job.log || "(no output yet)"}
         </pre>
-      </div>
+      </Fold>
       {extra && job.step === "audit" && job.audit && job.audit.length > 0 && <AuditResults job={job} />}
-      {extra && job.example && <TeacherExample ex={job.example} />}
-      {extra && job.status === "done" && <ReportTable job={job.name} />}
+      {extra && job.status === "done" && <ReportTable job={job.name} title={job.step === "custom_pipeline" ? "Pipeline stages" : undefined} />}
       {extra && job.step === "code_filter" && job.status !== "running" && <CodeFilterResults job={job.name} />}
       {extra && job.step === "train_bert" && <TrainingResults job={job.name} running={job.status === "running"} />}
       {extra && job.step === "prediction" && job.params?.mode === "eval" && <EvalResults job={job.name} running={job.status === "running"} />}
@@ -111,35 +113,18 @@ export function JobDetail({ name, lines = 300, extra = true }: { name: string; l
 }
 
 /** the table a job wrote as report.csv (any stage), as it is */
-function ReportTable({ job }: { job: string }) {
+function ReportTable({ job, title = "Findings" }: { job: string; title?: string }) {
   const [page, setPage] = useState(0);
   const [r] = usePoll(() => api.jobReport(job, page * 300), 0, [job, page]);
   if (!r || !r.columns.length) return null;
   return (
-    <div className="card mt">
-      <header><span className="t">Findings</span><span className="m">{r.total.toLocaleString()} rows</span><span className="spacer" />
+    <Fold id="report" title={title} meta={`${r.total.toLocaleString()} rows`} right={<>
         {page > 0 && <button className="btn small" onClick={() => setPage(page - 1)}>← previous</button>}
-        {r.total > (page + 1) * 300 && <button className="btn small" onClick={() => setPage(page + 1)}>next 300 →</button>}</header>
+        {r.total > (page + 1) * 300 && <button className="btn small" onClick={() => setPage(page + 1)}>next 300 →</button>}</>}>
       <div style={{ maxHeight: 520, overflow: "auto" }}>{!r.total ? <div className="empty g">nothing found</div> :
         <table><thead><tr>{r.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead>
           <tbody>{r.rows.map((x, i) => <tr key={i}>{x.map((v, j) => <td key={j} className="mono">{v}</td>)}</tr>)}</tbody></table>}</div>
-    </div>
-  );
-}
-
-function TeacherExample({ ex }: { ex: any }) {
-  return (
-    <div className="card mt">
-      <header><span className="t">example note</span><span className="m">{ex.chunks?.length} chunks{ex.modernbert_chunks != null ? ` · ModernBERT found ${ex.modernbert_chunks}` : ""}</span></header>
-      <div className="body">
-        <div className="mono muted" style={{ marginBottom: 8 }}>{ex.text}</div>
-        <div className="mono" style={{ marginBottom: 10 }}><Masked text={ex.masked || ""} /></div>
-        <table><thead><tr><th>entity</th><th>chunk</th><th>begin</th><th>end</th><th>source</th></tr></thead>
-          <tbody>{(ex.chunks || []).map((c: any, i: number) => <tr key={i}><td className="mono">{c.entity}</td><td className="mono">{c.chunk}</td><td className="mono">{c.begin}</td><td className="mono">{c.end}</td><td className="mono muted">{c.source || ""}</td></tr>)}</tbody></table>
-        {Object.entries(ex.rule_chunks || {}).map(([col, found]: any) => (
-          <div key={col} className="note mt"><b className="mono" style={{ color: "var(--text)" }}>{col}</b> ({col.startsWith("ner_") ? "NER model" : "rule stage"}) found {found.length} on the example: {found.map((a: any) => `${a.entity} "${a.chunk}"`).join(" · ") || "nothing"}</div>))}
-      </div>
-    </div>
+    </Fold>
   );
 }
 
@@ -152,7 +137,7 @@ export function AuditResults({ job }: { job: Job }) {
   return (
     <>
       <div className="card mt">
-        <header><span className="t">Audit results</span><span className="m">window {job.params.size} · overlap {job.params.overlap} · threshold {job.params.threshold}</span></header>
+        <header><span className="t">Audit results</span><span className="m">{job.params.phi_guard ? `PHI Guard ${job.params.phi_guard.name} · whole notes` : `nano${job.params.guard ? ` ${job.params.guard.name}` : ""} · window ${job.params.size} · overlap ${job.params.overlap}`} · threshold {job.params.threshold}</span></header>
         <table>
           <thead><tr><th>dataset</th><th>kind</th><th>notes</th><th>flagged notes</th><th>clean</th><th>windows</th><th>flagged windows</th><th>minutes</th></tr></thead>
           <tbody>{rows.map((r) => (
@@ -166,7 +151,7 @@ export function AuditResults({ job }: { job: Job }) {
       </div>
       <div className="grid2e mt">
         <div className="card">
-          <header><span className="t">Flagged windows · {ds}</span><span className="m">{w ? `${w.total} · highest P(leak) first` : "…"}</span><span className="spacer" />
+          <header><span className="t">Flagged {job.params.phi_guard ? "notes" : "windows"} · {ds}</span><span className="m">{w ? `${w.total} · highest P(leak) first` : "…"}</span><span className="spacer" />
             {w && w.total > 0 && <button className="btn small" onClick={() => downloadCsv(`${job.name}_${ds}_flagged_windows.csv`, w.rows)}>⬇ CSV</button>}</header>
           <div style={{ maxHeight: 520, overflow: "auto" }}>
             {w && !w.rows.length && <div className="empty g">No flagged window.</div>}

@@ -13,8 +13,9 @@ export const UPLOADABLE: Record<string, { accept: string; what: string }> = {
   bert: { accept: ".zip,.tar,.gz,.tgz,.json,.safetensors,.bin,.txt,.model", what: "zip / tar.gz of the model folder, or its files" },
   pipeline: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of the pipeline folder" },
   ner: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of a saved MedicalNerModel (or MedicalBertForTokenClassifier) folder, or of a models/ner folder" },
-  rule_based: { accept: ".zip,.tar,.gz,.tgz,.yaml,.yml,.json,.txt,.csv", what: "a rule set: rules.yaml, a ContextualParser .json, a .txt / .csv with regex~LABEL or phrase#LABEL lines, or a zip of these or of a saved rule model" },
-  guard: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of the guard model folder" },
+  rule_based: { accept: ".zip,.tar,.gz,.tgz,.yaml,.yml,.json,.txt,.csv,.tsv", what: "a zip of a saved Spark model (used as it is), or a rule file: .json, .csv, .txt, .yaml (opens in the editor)" },
+  guard: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of the nano guard folder (questions.json, code/, encoder/, tokenizer/, model.safetensors)" },
+  phi_guard: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of a phi-guard-…-onnx folder (model.onnx, score.py, config.json, note.json, tokenizer.json)" },
 };
 
 const fmtBytes = (n: number) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(2)} GB` : n >= 2 ** 20 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
@@ -23,7 +24,9 @@ const cleanName = (s: string) => s.replace(ARCHIVE, "").replace(/[^A-Za-z0-9_.-]
 
 /** ⬆ Upload: pick files, send them (streamed to disk), import them into models/ or data/ as `name`; onDone(name)
  *  once the import job is done (it is then in the catalog as config:<kind>:<name>) */
-export function UploadButton({ kind, onDone, small = false, label, ruleType }: { kind: string; onDone?: (name: string) => void; small?: boolean; label?: string; ruleType?: string }) {
+export function UploadButton({ kind, onDone, small = false, label, ruleType, onText }: { kind: string; onDone?: (name: string) => void; small?: boolean; label?: string; ruleType?: string;
+  /** a text file (not an archive) goes here instead of being imported: the rule editor opens it */
+  onText?: (name: string, text: string) => void }) {
   const { toast, reloadJobs, reloadCat } = useApp();
   const inp = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -32,6 +35,10 @@ export function UploadButton({ kind, onDone, small = false, label, ruleType }: {
   const run = async (list: FileList | null) => {
     if (!list || !list.length) return;
     const files = Array.from(list);
+    if (onText && files.length === 1 && /\.(ya?ml|json|txt|csv|tsv)$/i.test(files[0].name)) {
+      const f = files[0]; if (inp.current) inp.current.value = "";
+      f.text().then((t) => onText(cleanName(f.name.replace(/\.ya?ml$/i, "")), t)); return;
+    }
     const first = files.length > 1 && kind === "bert" ? "my_model" : cleanName(files[0].name) || kind;
     const name = cleanName(window.prompt(`Name of this ${KIND_LABEL[kind]} in the app (letters, digits, _ . -)`, first) || "");
     if (inp.current) inp.current.value = "";
@@ -39,7 +46,7 @@ export function UploadButton({ kind, onDone, small = false, label, ruleType }: {
     const total = files.reduce((a, f) => a + f.size, 0);
     try {
       const token = uid("up").replace("_", "");
-      let sent = 0, warn = "", made = name;
+      let sent = 0, warn = "", made = name, real = kind;
       for (const [i, f] of files.entries()) {
         await uploadFile(token, f.name, f, (n) => setBusy(`uploading ${files.length > 1 ? `${i + 1}/${files.length} · ` : ""}${fmtBytes(sent + n)} / ${fmtBytes(total)}`),
           () => setBusy(`sent ${fmtBytes(sent + f.size)} · waiting for the server to confirm…`));
@@ -55,12 +62,14 @@ export function UploadButton({ kind, onDone, small = false, label, ruleType }: {
         if (j.status !== "done") throw new Error(`import ${name}: ${j.error || j.status} (see job ${job.name})`);
         // a rule list with several labels becomes one set per label (<name>_<LABEL>): pick the first
         if (kind === "rule_based") made = j.result?.split(" -> ")[1]?.split(" in ")[0].split(", ")[0] || name;
+        if (kind === "guard" || kind === "phi_guard") real = j.result?.startsWith("phi_guard ") ? "phi_guard" : "guard";
         if (j.result?.includes("⚠")) warn = j.result.split("⚠")[1].trim();
         break;
       }
       reloadCat();
       toast(warn ? `${name} is imported, but ${warn} (Data & models)` : `${KIND_LABEL[kind]} ${name} is ready`, warn ? "err" : "ok");
-      onDone?.(made);
+      if (real !== kind) toast(`${name} is a ${KIND_LABEL[real]} model: use it in PHI leak check · ${real === "guard" ? "nano" : "PHI Guard"}`, "ok");
+      else onDone?.(made);
     } catch (e: any) {
       toast(e.message, "err");
     } finally {
@@ -92,5 +101,5 @@ export function GuardNote() {
   const { cat } = useApp();
   const used = (cat || []).find((a) => a.kind === "guard" && a.exists !== false && a.detail.includes("in use"));
   return <div className={used ? "note" : "need"} style={{ margin: "0 0 10px" }}>{used ? `without a guard picked here: ${used.ref}`
-    : "no guard model yet: make one with DecisionModel (Pretrained models), or upload a zip of its folder (questions.json, code/, encoder/, tokenizer/, model.safetensors)"}</div>;
+    : "no nano guard model yet: upload a zip of its folder (questions.json, code/, encoder/, tokenizer/, model.safetensors)"}</div>;
 }

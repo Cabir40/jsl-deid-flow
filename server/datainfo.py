@@ -42,13 +42,22 @@ def info(cfg: dict, kind: str, path: str | Path | None, ref: str = "") -> dict:
         if c.get("v") == VERSION and c.get("sig") == sig:
             return c
     fn = {"notes": _notes, "conll": _conll, "preannotation": _preannotation, "bert": _bert, "pipeline": _pipeline,
-          "guard": _guard, "rule_based": _rule_based, "ner": _ner}.get(kind)
+          "guard": _guard, "rule_based": _rule_based, "ner": _ner, "phi_guard": _phi_guard}.get(kind)
     out = fn(p) if fn else {"facts": [], "table": None}
     out = {"v": VERSION, "sig": sig, "kind": kind, "path": str(p), "size": sig[0], "computed": time.time(), **out}
     out["facts"] = [["size", _human(sig[0])]] + out["facts"]
     CACHE.mkdir(parents=True, exist_ok=True)
     k.write_text(json.dumps(out, default=str))
     return out
+
+
+def _phi_guard(p: Path) -> dict:
+    if (p / "meta.json").exists():                       # a DecisionModel of the Models Hub
+        m = json.loads((p / "meta.json").read_text())
+        return {"facts": [["Models Hub", m.get("hub")], ["question", m.get("mode") or "leak"]], "table": None}
+    c = json.loads((p / "config.json").read_text()) if (p / "config.json").exists() else {}
+    facts = [["type", "ONNX, run by its score.py"]] + [[k, str(c[k])] for k in ("threshold", "params") if c.get(k) is not None]
+    return {"facts": facts + ([["outputs", ", ".join(map(str, c["outputs"]))]] if isinstance(c.get("outputs"), list) else []), "table": None}
 
 
 def _ner(p: Path) -> dict:
@@ -163,9 +172,6 @@ def _pipeline(p: Path) -> dict:
 
 def _guard(p: Path) -> dict:
     facts = []
-    if (p / "meta.json").exists():                       # a Models Hub guard (DecisionModel stage)
-        m = json.loads((p / "meta.json").read_text())
-        return {"facts": [["Models Hub", m.get("hub")], ["question", m.get("mode") or "leak"]], "table": None}
     q = p / "questions.json"
     if q.exists():
         qs = json.loads(q.read_text())
@@ -197,13 +203,15 @@ def _rule_based(p: Path) -> dict:
     except (ValueError, OSError) as e:
         return {"facts": [["rules.yaml", f"⚠ {e}"]], "table": None}
     built = (p / "model").exists()
-    facts = [["label", rs["label"]], ["type", {"regex": "RegexMatcherInternal", "contextual": "ContextualParser",
+    facts = [["labels", ", ".join(rs["labels"]) or "in the model"], ["type", {"regex": "RegexMatcherInternal", "contextual": "ContextualParser",
                                                 "phrases": "TextMatcherInternal"}[rs["type"]]],
              ["description", str(rs.get("description") or "—")],
              ["fitted model", f"{p / 'model'} (load it with <Class>Model.load)" if built else "not built yet (run a Rule-based model stage)"]]
     table = None
-    if rs["type"] == "regex":
-        table = {"title": "rules", "columns": ["rule", "regex (parts expanded)"], "rows": [[k, v[:160] + ("…" if len(v) > 160 else "")] for k, v in rs["expanded"].items()]}
+    if rs.get("model"):
+        pass
+    elif rs["type"] == "regex":
+        table = {"title": "rules", "columns": ["rule", "label", "regex (parts expanded)"], "rows": [[x["name"], x["label"], x["text"][:160] + ("…" if len(x["text"]) > 160 else "")] for x in rs["items"][:200]]}
     elif rs["type"] == "phrases":
-        table = {"title": "phrases", "columns": ["phrase"], "rows": [[x] for x in rs["phrases"][:200]]}
+        table = {"title": "phrases", "columns": ["phrase", "label"], "rows": [[x["text"], x["label"]] for x in rs["items"][:200]]}
     return {"facts": facts, "table": table}

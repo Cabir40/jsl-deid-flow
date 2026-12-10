@@ -24,10 +24,24 @@ export interface Job {
 export interface Artifact { id: string; kind: string; ref: string; source: "config" | "app"; origin: "config" | "library" | "app"; path: string | null; exists: boolean | null; detail: string; size?: number | null; from?: string | null }
 export interface InputSpec { key: string; kinds: string[]; min: number; max: number; role: string | null }
 /** a stage's setting, from its stage.yaml (default: already from config.yaml where it says default_from) */
-export interface StageField { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo"; options?: string[];
-  option_labels?: Record<string, string>; help?: string; default?: any; hide?: boolean; show_if?: Record<string, any[]>; show_kinds?: string[]; placeholder?: string }
+export interface StageField { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo" | "bool" | "pipeline"; options?: string[];
+  option_labels?: Record<string, string>; option_help?: Record<string, string>; rows?: number; help?: string; default?: any; hide?: boolean; show_if?: Record<string, any[]>; show_kinds?: string[]; placeholder?: string }
 export interface StageSpec { label: string; title: string; group: string; step: string; icon: string; out: string | null; blurb: string; hidden: boolean;
-  inputs: InputSpec[]; fields: StageField[]; rule_type?: string; uploads?: string[] }
+  inputs: InputSpec[]; fields: StageField[]; rule_type?: string; uploads?: string[];
+  /** Custom Pipeline: the annotators its list of stages can hold */
+  annotators?: Record<string, Annotator> }
+export interface AnnField extends StageField { for?: string[]; side?: string }
+export interface Annotator { title?: string; group: string; makes: string; out?: string; note?: string; brief?: string[]; more?: string; hub?: string[]; kinds?: string[]; fields?: AnnField[];
+  reads?: { key: string; type: string; prefer?: string[]; many?: boolean; show_if?: Record<string, any[]> }[] }
+/** a custom pipeline of the app (server/pipelines.py): its definition, and how it stands to what was built */
+export interface PipeInfo { name: string; description: string; stages: number; models: { kind: string; ref: string }[]; state: "new" | "built" | "edited" | "older"; busy: "building" | "queued" | null; changed: string[];
+  problems: string[]; built: number | null; labels: string[]; flows: string[]; job: { name: string; status: string } | null; saved: number | null;
+  score: { f1: number | null; found: number | null; dataset: string; notes: number; job: string; time: number } | null }
+/** a stage of a saved custom pipeline, with the files of its model */
+export interface PipePart { n: number; title: string; annotator: string; inputs: string[]; output: string; kind: string | null; settings: string; config: { file: string; text: string } | null; size: number | null; note: string }
+export interface PipeDef { name: string; description: string; stages: PStage[]; example: string }
+/** a stage of a Custom Pipeline: the columns it reads, the one it makes, its settings, its model */
+export interface PStage { type: string; in?: Record<string, string | string[]>; out: string; set?: Record<string, any>; more?: string; pick?: string; model?: { kind: string; ref: string; source: "config" | "app" } }
 export interface StageGroup { key: string; label: string; stages: string[]; coming: string[] }
 export interface Config {
   path: string; work_dir: string; models_dir: string; data_dir: string; runs_dir: string; python: string;
@@ -75,8 +89,14 @@ export interface FlowView { flow: { name: string; nodes: FlowNode[]; edges: Flow
 export interface FlowSummary { name: string; stages: number; saved: number }
 
 // rule sets: Build Pipeline's rule stages (server/rules.py)
-export interface RuleSetInfo { name: string; label: string; type: string; description: string; size: number; unit?: string; source: string; error: string | null }
-export interface RuleSet extends RuleSetInfo { yaml: string; builtin: boolean }
+export interface RuleSetInfo { name: string; label: string; labels: string[]; type: string; description: string; size: number; unit: string; uploaded: boolean; error: string | null;
+  state: "built" | "edited" | "new" | "uploaded" | "error"; uses?: { flows: string[]; pipelines: { name: string; older: boolean }[] } }
+export interface RuleDict { content: string; delimiter?: string; orientation?: string }
+/** a model's content as the editor shows it */
+export interface RuleEdit { format: string; content: string; label: string; options: Record<string, boolean>; description: string; dictionary: RuleDict | null; note: string | null }
+export interface RuleSet extends RuleSetInfo { yaml: string; edit: RuleEdit; example: string }
+export interface RuleCheck { format: string; yaml: string | null; rows: { line: number; name: string; text: string; label: string; error: string | null }[]; labels: string[]; errors: string[]; notes: string[];
+  /** the content was a notebook cell: the same as clean content, with its options */ clean?: { content: string; format: string; options: Record<string, boolean> } }
 
 // the data viewer (server/dataview.py)
 export interface ViewRow { i: number; doc_id: string; length?: number; tokens?: number; preview?: string; chunks?: number; labels?: Record<string, number> }
@@ -145,11 +165,26 @@ export const api = {
     req<{ path: string; size: number; notes: number; shown: number; list: { doc_id: string; tokens: number; entities: number }[] }>(`/api/jobs/${e(job)}/conll?offset=${offset}&limit=${limit}&codes_only=${codesOnly}`),
   conllNote: (job: string, doc: string) => req<{ doc_id: string; sentences: [string, string][][] }>(`/api/jobs/${e(job)}/conll?doc=${e(doc)}`),
   conllFileUrl: (job: string) => `/api/jobs/${e(job)}/conll/file`,
-  rules: () => req<{ rules: RuleSetInfo[]; templates: Record<string, string>; home: string }>("/api/rules"),
+  rules: () => req<{ rules: RuleSetInfo[]; home: string; options: Record<string, Record<string, boolean>>; example: string }>("/api/rules"),
+  ruleConvert: (b: any) => req<RuleCheck>("/api/rules/convert", send("POST", b)),
+  ruleFormat: (yaml: string, to: string) => req<RuleEdit>("/api/rules/convert", send("POST", { yaml, to })),
   ruleGet: (name: string) => req<RuleSet>(`/api/rules/${e(name)}`),
-  rulePut: (name: string, yaml: string) => req<RuleSet>(`/api/rules/${e(name)}`, send("PUT", { yaml })),
+  rulePut: (name: string, yaml: string, isNew = false, rename?: string, example?: string) => req<RuleSet>(`/api/rules/${e(name)}`, send("PUT", { yaml, new: isNew, rename, example })),
+  ruleExample: (name: string, text: string) => req<{ example: string }>(`/api/rules/${e(name)}/example`, send("PUT", { text })),
+  ruleNotebook: (name: string) => req<{ cells: NbCell[] }>(`/api/rules/${e(name)}/notebook`),
+  ruleDownloadUrl: (name: string, what: "model" | "notebook" | "zip") => `/api/rules/${e(name)}/download/${what}`,
+  pipes: () => req<{ pipelines: PipeInfo[]; home: string }>("/api/pipelines"),
+  pipeGet: (name: string) => req<PipeDef>(`/api/pipelines/${e(name)}`),
+  pipeSave: (d: PipeDef, was: string | null) => req<PipeDef>(`/api/pipelines/${e(d.name)}`, send("PUT", { ...d, was })),
+  pipeDelete: (name: string) => req<{ deleted: string; built: boolean }>(`/api/pipelines/${e(name)}`, { method: "DELETE" }),
+  pipeBuild: (names: string[]) => req<Job>("/api/pipelines/build", send("POST", { names })),
+  pipeNotebook: (name: string, kind: "use" | "build") => req<{ notebook?: { cells: NbCell[] }; job?: string }>(`/api/pipelines/${e(name)}/notebook`, send("POST", { kind })),
+  pipeDownloadUrl: (name: string, what: "pipeline" | "notebook" | "zip" | "build_notebook" | "build_zip") => `/api/pipelines/${e(name)}/download/${what}`,
+  pipeParts: (name: string) => req<{ parts: PipePart[] }>(`/api/pipelines/${e(name)}/parts`),
+  pipePartUrl: (name: string, n: number, what: "config" | "model") => `/api/pipelines/${e(name)}/parts/${n}/${what}`,
+  pipeTest: (name: string, text: string) => req<Job>(`/api/pipelines/${e(name)}/test`, send("POST", { text })),
   ruleDelete: (name: string) => req<{ deleted: boolean }>(`/api/rules/${e(name)}`, { method: "DELETE" }),
-  ruleTest: (yaml: string, text: string, name = "") => req<{ spans: ViewSpan[]; note: string | null }>("/api/rules/test", send("POST", { yaml, text, name })),
+  ruleTest: (b: { yaml?: string; name?: string; text: string }) => req<{ spans: ViewSpan[]; seconds: number }>("/api/rules/test", send("POST", b)),
   view: (kind: string, ref: string, source: string, f: { offset?: number; q?: string; label?: string }) =>
     req<ViewList>(`/api/view?kind=${e(kind)}&ref=${e(ref)}&source=${e(source)}&offset=${f.offset || 0}&q=${e(f.q || "")}&label=${e(f.label || "")}`),
   viewDoc: (kind: string, ref: string, source: string, i: number) => req<ViewDoc>(`/api/view/doc?kind=${e(kind)}&ref=${e(ref)}&source=${e(source)}&i=${i}`),

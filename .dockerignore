@@ -9,8 +9,8 @@ outputs/
 data/
 # models: only the built-in rule sets' rules.yaml goes into the image (never a model copied in here)
 models/**
-!models/rule_based/*/rules.yaml
 flows/
+custom_pipelines/
 notebooks/
 secrets/
 cache/

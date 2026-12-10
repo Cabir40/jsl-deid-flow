@@ -8,7 +8,7 @@ import { Modal, Select, TextIn, useApp } from "../components/ui";
 import { KIND_COLOR, KIND_LABEL } from "../stages";
 import { uid, usePoll } from "../util";
 
-const KIND_ORDER = ["notes", "conll", "preannotation", "bert", "pipeline", "guard", "base_pipeline", "pretrained", "ner", "rule_based"];
+const KIND_ORDER = ["notes", "conll", "preannotation", "bert", "pipeline", "phi_guard", "guard", "base_pipeline", "pretrained", "ner", "rule_based"];
 const BY_NAME = ["base_pipeline", "pretrained"];        // JSL Models Hub names, nothing to upload
 type Src = "upload" | "url" | "s3" | "hf" | "path";
 const SRC_LABEL: Record<Src, string> = { upload: "Upload", url: "URL", s3: "S3", hf: "Hugging Face", path: "Path on this machine" };
@@ -81,12 +81,12 @@ function AddPanel({ settings, onDone }: { settings: Settings | null; onDone: () 
       <div className="body">
         <div className="form" style={{ gridTemplateColumns: "220px minmax(0, 1fr) minmax(0, 1fr)" }}>
           <div className="field"><label>what</label>
-            <Select value={kind} options={KIND_ORDER.map((k) => ({ value: k, label: KIND_LABEL[k] === "guard model" ? "guard model (audit)" : KIND_LABEL[k] }))} onChange={setKind} /></div>
+            <Select value={kind} options={KIND_ORDER.map((k) => ({ value: k, label: KIND_LABEL[k] }))} onChange={setKind} /></div>
           <div className="field"><label>name in the app (letters, digits, _ . -)</label><TextIn value={name} onChange={(v) => setName(cleanName(v) === v ? v : v.replace(/[^A-Za-z0-9_.-]/g, "_"))} placeholder="e.g. gold_v1" /></div>
           <div className="field"><label>expected</label><div className="note" style={{ paddingTop: 6 }}>{
             { notes: "CSV or parquet with a text column", conll: ".conll file (gold format, or token + label)", preannotation: "parquet file / folder with ner_chunk and masked columns",
               bert: "folder: config.json, tokenizer files, model.safetensors", pipeline: "saved Spark PipelineModel folder (metadata/ + stages/)",
-              guard: "folder: questions.json, code/inference.py, encoder/, tokenizer/, model.safetensors", base_pipeline: "a JSL pretrained pipeline name", ner: "zip of a saved MedicalNerModel folder", rule_based: "rules.yaml, a ContextualParser .json, regex~LABEL / phrase#LABEL lines, or a saved rule model",
+              phi_guard: "zip of a phi-guard-…-onnx folder: model.onnx, score.py, config.json, note.json, tokenizer.json", guard: "folder: questions.json, code/inference.py, encoder/, tokenizer/, model.safetensors", base_pipeline: "a JSL pretrained pipeline name", ner: "zip of a saved MedicalNerModel folder", rule_based: "rules.yaml, a ContextualParser .json, regex~LABEL / phrase#LABEL lines, or a saved rule model",
               pretrained: "an NER model name: zeroshot_ner…, zeroshot_multitask…, ner_…, bert_token_classifier_ner…" }[kind]}
             {!BY_NAME.includes(kind) && " · zip / tar.gz archives unpack by themselves"}</div></div>
         </div>

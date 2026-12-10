@@ -11,6 +11,6 @@ def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict,
         raise ValueError("name of the model box: a name is needed")
     hub = PT.check(str(P.get("model") or "").strip())
     if PT.type_of(hub)[0] not in OF[spec["key"]]:
-        raise ValueError(f"{hub} is a {PT.type_of(hub)[1]} model: use its own stage (Pretrained models)")
+        raise ValueError(f"{hub} is a {PT.type_of(hub)[1]} model: use {'it in Custom Pipeline or Build Pipeline' if PT.type_of(hub)[0] in PT.RULES else 'its own stage (Pretrained models)'}")
     sp = {"hub": hub, "output": out, **PT.zero_shot_params(hub, P, spec)}
     return sp, f"{spec['label']} {out} ({hub})"

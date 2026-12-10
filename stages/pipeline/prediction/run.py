@@ -34,7 +34,7 @@ from server import labels as LBL
 job, P, cfg = load_job()
 COLS = ["doc_id", "PATIENT_EMPI", "DOCUMENT_TYPE", "DOCUMENT_TITLE", "DOCUMENT_STATUS", "NOTE_DATE",
         "DOCUMENT_EVENT_ID", "CHILD_EVENT_ID", "text", "length"]          # kept when the data has them
-OUT_COLS = ["document", "splitter", "token", "ner_chunk", "masked", "obfuscated"]   # kept when the pipeline makes them
+OUT_COLS = ["document", "splitter", "token", "ner_chunk", "ner_label", "masked", "obfuscated"]   # kept when the pipeline makes them
 batch_size = int(P["batch_size"])
 
 EVAL = P.get("mode") == "eval"

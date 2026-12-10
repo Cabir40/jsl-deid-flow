@@ -2,7 +2,7 @@
 uses it (and the "save as" of the stage that makes it), and the pipelines whose ModernBERT stage uses a renamed model
 (relinked to the new folder). A dry run returns the same plan without changing anything.
 
-Not renamed here: config.yaml entries (rename them on the Config page), JSL pretrained pipelines, rule sets, and the
+Not renamed here: config.yaml entries (rename them on the Config page), JSL pretrained pipelines, and the
 outputs of a Prediction stage (they are named after its "save as"). Files linked from outside the app home keep their
 place (only the library entry is renamed). Jobs that ran before keep the old paths in their job.json; notebooks made
 before the rename refer to the old name (make them again).
@@ -15,12 +15,13 @@ from pathlib import Path
 
 from deidflow import config as C
 from deidflow import jobs as J
+from stages.pipeline.custom_pipeline.build import rename_model
 
 from . import flows as F
 from . import library as LB
 from . import stages as S
 
-RENAMABLE = ("notes", "conll", "preannotation", "pipeline", "bert", "ner", "guard")
+RENAMABLE = ("notes", "conll", "preannotation", "pipeline", "bert", "ner", "guard", "phi_guard", "rule_based")
 
 
 def _top(cfg: dict, kind: str, p: str | Path | None) -> Path | None:
@@ -75,7 +76,7 @@ def rename(cfg: dict, kind: str, ref: str, source: str, new: str, dry: bool = Fa
     new, source = str(new or "").strip(), source or "config"
     if kind not in RENAMABLE:
         raise ValueError({"base_pipeline": "a JSL pretrained pipeline keeps its name", "pretrained": "a pretrained model keeps its name",
-                          "rule_based": "rule sets keep their names"}.get(kind, f"a {kind} cannot be renamed"))
+                          }.get(kind, f"a {kind} cannot be renamed"))
     if not LB.NAME_RE.match(new):
         raise ValueError("new name: letters, digits, _ . - only (up to 80)")
     if new == ref:
@@ -151,6 +152,9 @@ def rename(cfg: dict, kind: str, ref: str, source: str, new: str, dry: bool = Fa
         LB.relink_pipeline(Path(r["path"]), Path(r["model_dir"]))
     for u in uses:
         f, ids = u["f"], set(u["nodes"])
+        for st in u["users"]:
+            if st.get("stage") == "custom_pipeline":
+                rename_model(st.get("params"), kind, ref, new)
         for n in f["nodes"]:
             if n["id"] in ids:
                 n["ref"] = new
@@ -159,4 +163,30 @@ def rename(cfg: dict, kind: str, ref: str, source: str, new: str, dry: bool = Fa
             elif n.get("type") == "stage" and any(n is st for st in u["users"]) and ref in ((n.get("params") or {}).get("use") or {}):
                 n["params"]["use"] = {(new if k == ref else k): v for k, v in n["params"]["use"].items()}
         F.save(u["flow"], {"nodes": f["nodes"], "edges": f["edges"]})
+    if kind == "rule_based":
+        _rule_based(ref, new)
+    from . import pipelines as PL
+    PL.renamed(cfg, kind, ref, new)
     return {**plan, "done": True}
+
+
+def _rule_based(old: str, new: str) -> None:
+    """a renamed rule-based model: the stages that name it in their settings (without a box), and its earlier names (saved pipelines
+    keep the column of the name they were built with: server/rules.py uses)"""
+    from . import rules as RU
+    for fl in F.names():
+        try:
+            f = F.load(fl)
+        except Exception:                                    # noqa: BLE001
+            continue
+        hit = False
+        for n in f["nodes"]:
+            p = n.get("params") or {}
+            if n.get("type") == "stage" and S.SPECS.get(n["stage"], {}).get("step") == "rule_based" and p.get("output") == old:
+                p["output"], hit = new, True
+            if n.get("stage") == "build_pipeline" and old in (p.get("rules") or []):
+                p["rules"], hit = [new if x == old else x for x in p["rules"]], True
+        if hit:
+            F.save(fl, {"nodes": f["nodes"], "edges": f["edges"]})
+    a = RU.rules_dir() / new / "aliases.json"
+    a.write_text(json.dumps([*(json.loads(a.read_text()) if a.exists() else []), old]))

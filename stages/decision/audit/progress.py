@@ -16,7 +16,7 @@ def parse(L: list[str], params: dict | None, out: dict) -> None:
     p = _last(AUDIT_PROGRESS, L)
     if p:
         a, b = int(p.group(1)), int(p.group(2))
-        text_ = (f"{ds.group(1)} · " if ds else "") + f"windows {a:,}/{b:,}"
+        text_ = (f"{ds.group(1)} · " if ds else "") + f"{'notes' if (params or {}).get('phi_guard') else 'windows'} {a:,}/{b:,}"
         if p.group(4) and a < b:
             text_ += f" · ~{p.group(4)} min left"
         if n_ds and n_ds > 1:

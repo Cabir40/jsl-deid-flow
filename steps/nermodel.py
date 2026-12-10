@@ -88,7 +88,22 @@ def from_pretrained(spark, name: str, hub: str, labels: list[dict], threshold: f
     from deidflow import pretrained as PT
     kind, title = PT.type_of(hub)
     px, names, reads = prefix(name), [x["label"] for x in labels], ["splitter", "token"]
-    get = lambda cls: cls.pretrained(hub, "en", "clinical/models")   # noqa: E731
+
+    def get(cls):
+        m = cls.pretrained(hub, "en", "clinical/models")
+        if m is None:
+            raise SystemExit(f"Error: {hub}: the JSL Models Hub has no such model for this licence and version (check the name)")
+        return m
+
+    if kind in PT.RULES:                                     # a ready rule model: its class shows once it is loaded
+        from pyspark.ml import PipelineModel
+        m = get(A.ContextualParserModel if hub.endswith("_parser") else A.RegexMatcherInternalModel)
+        cls = m._java_obj.getClass().getSimpleName()
+        if type(m).__name__ != cls:
+            m = get(getattr(A, cls))
+        reads = ["document"] if cls == "RegexMatcherInternalModel" else ["document", "token_doc"]
+        fragment = PipelineModel(stages=[m.setInputCols(reads).setOutputCol(f"{px}_chunk")])
+        return fragment, {"type": kind, "title": f"pretrained {cls} {hub}", "labels": [], "reads": reads, "chunk_col": f"{px}_chunk"}
     if kind == "multitask":
         ents = [f"{x['label']}::{x['description']}" if x.get("description") else x["label"] for x in labels]
         reads = ["document"]

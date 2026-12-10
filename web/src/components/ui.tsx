@@ -62,8 +62,8 @@ export function Modal({ title, children, onClose, actions, wide, huge }: { title
 }
 
 // ---------------------------------------------------------------- inputs
-export function TextIn({ value, onChange, placeholder }: { value: any; onChange: (v: string) => void; placeholder?: string }) {
-  return <input className="in" value={value ?? ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />;
+export function TextIn({ value, onChange, placeholder, disabled }: { value: any; onChange: (v: string) => void; placeholder?: string; disabled?: boolean }) {
+  return <input className="in" disabled={disabled} value={value ?? ""} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />;
 }
 
 export function NumIn({ value, onChange, float }: { value: any; onChange: (v: number | string) => void; float?: boolean }) {
@@ -86,13 +86,14 @@ export function Select({ value, options, onChange }: { value: any; options: (str
 }
 
 /** catalog pickers: one (radio) or many (checkboxes) */
-export function Picks({ items, value, onChange, multi }: { items: Artifact[]; value: string[]; onChange: (v: string[]) => void; multi: boolean }) {
+export function Picks({ items, value, onChange, multi, clear }: { items: Artifact[]; value: string[]; onChange: (v: string[]) => void; multi: boolean; clear?: boolean }) {
   if (!items.length) return <div className="picks"><span className="note" style={{ padding: 4 }}>nothing of this kind in config.yaml or outputs/</span></div>;
   return (
     <div className="picks">
       {items.map((a) => (
         <label key={a.id} title={a.path || a.detail}>
           <input type={multi ? "checkbox" : "radio"} checked={value.includes(a.id)}
+            onClick={() => { if (!multi && clear && value.includes(a.id)) onChange([]); }}   // optional: a second click takes it back
             onChange={(e) => onChange(multi ? (e.target.checked ? [...value, a.id] : value.filter((x) => x !== a.id)) : [a.id])} />
           {a.ref}{a.exists === false && <span className="r"> · missing</span>}
           <span className="src">{a.source === "app" ? "app" : "config"}</span>

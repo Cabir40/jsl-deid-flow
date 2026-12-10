@@ -1,11 +1,12 @@
 import { GuardNote, otherUploads, StageUploads } from "../components/upload";
 import { useEffect, useMemo, useState } from "react";
-import { RulePicker, RuleSetsCard, RuleSetSelect } from "../components/rules";
-import { api, type Job } from "../api";
+import { RuleModels } from "../components/rules";
+import { api, type InputSpec, type Job } from "../api";
 import { JobDetail, JobsTable, PreannotationBrowser } from "../components/jobs";
-import { ComboIn, Chart, NumIn, Picks, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
-import { ColumnSelect } from "../components/columns";
-import { defaults, fieldHelp, KIND_COLOR, KIND_LABEL, selectOptions, shown, stageFields, stagePage } from "../stages";
+import { Chart, Picks, Pill, ProgressBar, Select, Spark, useApp } from "../components/ui";
+import { FieldInput } from "../components/fields";
+import { handed, PipelineModels } from "../components/pipelines";
+import { defaults, KIND_COLOR, KIND_LABEL, shown, stageFields, stageOfJob, stagePage, type Field } from "../stages";
 import { fmtDur, isToday, usePoll } from "../util";
 
 // ---------------------------------------------------------------- overview
@@ -60,15 +61,17 @@ export function Overview() {
 }
 
 // ---------------------------------------------------------------- one stage: form + jobs
-export function StagePage({ stage }: { stage: string }) {
+export function StagePage({ stage, item = "" }: { stage: string; item?: string }) {
   const { cfg, cat, toast, reloadJobs } = useApp();
   const spec = cfg?.stages[stage];
   const [params, setParams] = useState<Record<string, any>>({});
   const [inputs, setInputs] = useState<Record<string, string[]>>({});
   const [sel, setSel] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [jobs, reload] = usePoll(() => api.jobs(spec?.step || stage), 3000, [stage, spec?.step]);
-  useEffect(() => { setParams(defaults(stage, cfg)); setInputs({}); setSel(null); }, [stage, cfg?.path]);   // eslint-disable-line
+  const [all, reload] = usePoll(() => api.jobs(spec?.step || stage), 3000, [stage, spec?.step]);
+  const jobs = useMemo(() => all && all.filter((j) => j.step === (spec?.step || stage) && (spec?.hidden || stageOfJob(cfg, j) === stage) && (!item || j.params?.output === item)), [all, cfg, spec, stage, item]);   // only this stage's
+  useEffect(() => { const g = handed(stage); setParams({ ...defaults(stage, cfg), ...g.params }); setInputs(g.inputs || {}); setSel(null); }, [stage, cfg?.path]);   // eslint-disable-line
+  useEffect(() => { setSel(null); }, [item]);
   useEffect(() => { if (!sel && jobs?.length) setSel(jobs[0].name); }, [jobs, sel]);
   if (!cfg || !spec) return <div className="scroll"><div className="empty">loading…</div></div>;
   const page = stagePage(cfg, stage)!;
@@ -78,51 +81,39 @@ export function StagePage({ stage }: { stage: string }) {
       .then((j) => { toast(`started ${j.name}`, "ok"); setSel(j.name); reload(); reloadJobs(); })
       .catch((e) => toast(e.message, "err")).finally(() => setBusy(false));
   };
+  const picked = Object.values(inputs).flat();
+  const fields = stageFields(cfg, stage).filter((f) => shown(f, params, picked.map((id) => id.split(":")[1])));
+  const first = (cat || []).find((x) => x.id === picked[0]);
+  const field = (f: Field) => <FieldInput key={f.key} f={f} params={params} art={first ? { kind: first.kind, ref: first.ref, source: first.source } : null} onChange={(v) => setParams({ ...params, [f.key]: v })} />;
+  const list = (i: InputSpec) => (
+    <div className="field" key={i.key}>
+      <div className="lblrow"><label>{i.key}{i.role ? ` (${i.role})` : ""} · {i.kinds.map((k) => KIND_LABEL[k]).join(" / ")}{i.min === 0 ? " · optional" : ""}</label>
+        <StageUploads stage={stage} kinds={i.kinds} onDone={(kind, name) => { const id = `${kind === "rule_based" ? "app" : "config"}:${kind}:${name}`;
+          setInputs((v) => ({ ...v, [i.key]: i.max > 1 ? [...(v[i.key] || []), id] : [id] })); }} /></div>
+      <Picks items={(cat || []).filter((a) => i.kinds.includes(a.kind) && (a.exists !== false))} value={inputs[i.key] || []}
+        multi={i.max > 1} clear={i.min === 0} onChange={(v) => setInputs({ ...inputs, [i.key]: v })} />
+    </div>);
   return (
     <div className="scroll">
       <div className="head"><h1><span className="dim">{cfg.groups?.find((g) => g.key === spec.group)?.label} ·</span> {page.title}</h1><span className="sub">{page.blurb}</span></div>
+      {spec.step === "rule_based" && spec.rule_type ? <RuleModels type={spec.rule_type} jobs={jobs} onJob={(n) => { setSel(n); reload(); }} /> :
+      stage === "custom_pipeline" ? <PipelineModels item={item} jobs={jobs} onJob={(n) => { setSel(n); reload(); }} /> :
       <div className="card">
         <header><span className="t">New {spec.label.toLowerCase()} job</span><span className="m">or add it to the Flow</span><span className="spacer" />
           <StageUploads stage={stage} kinds={otherUploads(spec)} onDone={() => {}} />
           <button className="btn primary" disabled={busy} onClick={start}>▶ Start</button></header>
         <div className="body">
           {spec.uploads?.includes("guard") && <GuardNote />}
-          {spec.step === "rule_based" && <RuleSetSelect type={spec.rule_type} stage={stage} value={String(params.output || "")} edit onChange={(v) => setParams({ ...params, output: v })} />}
-          <div className="form" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(3, spec.inputs.length))}, minmax(0, 1fr))` }}>
-            {spec.inputs.map((i) => (
-              <div className="field" key={i.key}>
-                <div className="lblrow"><label>{i.key}{i.role ? ` (${i.role})` : ""} · {i.kinds.map((k) => KIND_LABEL[k]).join(" / ")}{i.min === 0 ? " · optional" : ""}</label>
-                  <StageUploads stage={stage} kinds={i.kinds} onDone={(kind, name) => { const id = `${kind === "rule_based" ? "app" : "config"}:${kind}:${name}`;
-                    setInputs((v) => ({ ...v, [i.key]: i.max > 1 ? [...(v[i.key] || []), id] : [id] })); }} /></div>
-                <Picks items={(cat || []).filter((a) => i.kinds.includes(a.kind) && (a.exists !== false))} value={inputs[i.key] || []}
-                  multi={i.max > 1} onChange={(v) => setInputs({ ...inputs, [i.key]: v })} />
-              </div>))}
-          </div>
-          <div className="form mt">
-            {stageFields(cfg, stage).filter((f) => shown(f, params, Object.values(inputs).flat().map((id) => id.split(":")[1]))).map((f) => (
-              <div className="field" key={f.key}>
-                <label>{f.label}</label>
-                {f.type === "select" ? <Select value={params[f.key]} options={selectOptions(f, params[f.key])} onChange={(v) => setParams({ ...params, [f.key]: v })} />
-                  : f.type === "column" ? <ColumnSelect art={(() => { const id = Object.values(inputs).flat()[0]; const a = (cat || []).find((x) => x.id === id); return a ? { kind: a.kind, ref: a.ref, source: a.source } : null; })()}
-                    value={String(params[f.key] || "")} onChange={(v) => setParams({ ...params, [f.key]: v })} />
-                  : f.type === "combo" ? <ComboIn value={params[f.key]} options={f.options || []} onChange={(v) => setParams({ ...params, [f.key]: v })} />
-                  : f.type === "textarea" ? <textarea className="in" rows={8} spellCheck={false} style={{ font: "12px/1.5 var(--mono)", width: "100%" }} placeholder={f.placeholder} value={String(params[f.key] ?? f.def(cfg!))}
-                    onChange={(e) => setParams({ ...params, [f.key]: e.target.value })} />
-                  : f.type === "text" ? <TextIn value={params[f.key]} onChange={(v) => setParams({ ...params, [f.key]: v })} />
-                    : <NumIn value={params[f.key] ?? f.def(cfg!)} float={f.type === "float"} onChange={(v) => setParams({ ...params, [f.key]: v })} />}
-                {fieldHelp(f, params) && <div className="help">{fieldHelp(f, params)}</div>}
-              </div>))}
-          </div>
+          <div className="form" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(3, spec.inputs.length))}, minmax(0, 1fr))` }}>{spec.inputs.map(list)}</div>
+          <div className="form mt">{fields.map(field)}</div>
           {stage === "prediction" && <div className="note mt">Spark (config.yaml): master {cfg.spark["spark.master"]} · driver memory {cfg.spark["spark.driver.memory"]} · ONNX threads {cfg.spark["spark.jsl.settings.onnx.intraOpNumThreads"]} · partitions per batch {cfg.repartition}{params.split !== "all" && cfg.split?.stratify ? ` · the split is stratified by ${cfg.split.stratify}` : ""}</div>}
-          {stage === "build_pipeline" && <div className="mt"><RulePicker value={params.rules} edit onChange={(v) => setParams({ ...params, rules: v })} /></div>}
           {stage === "train_bert" && <div className="note mt">CPU threads 0 = every vCPU ({cfg.cpus} here). Training is CPU heavy: one training at a time.</div>}
         </div>
-      </div>
-      <div className="card mt"><header><span className="t">Jobs</span><span className="m">{spec.step}</span></header>
+      </div>}
+      <div className="card mt"><header><span className="t">{spec.step === "rule_based" || stage === "custom_pipeline" ? "Builds" : "Jobs"}</span><span className="m">{item || `${spec.label} only`} · {jobs?.length ?? "…"}</span></header>
         <JobsTable jobs={jobs} sel={sel} onPick={setSel} /></div>
       {sel && <div className="mt"><JobDetail key={sel} name={sel} /></div>}
       {stage === "prediction" && <PreannotationBrowser />}
-      {spec.step === "rule_based" && <RuleSetsCard type={spec.rule_type} />}
     </div>
   );
 }
@@ -137,7 +128,7 @@ export function JobsPage({ name }: { name?: string }) {
       <div className="head"><h1>All jobs</h1><span className="sub">runs/ · {jobs?.length ?? "…"} jobs</span></div>
       <div className="card">
         <header><span className="t">Jobs</span><span className="spacer" /><div style={{ width: 180 }}>
-          <Select value={step} options={["all", ...new Set(Object.values(cfg?.stages || {}).map((s) => s.step)), "flow_run", "notebook", "fetch", "update_libs"]} onChange={setStep} /></div></header>
+          <Select value={step} options={["all", ...new Set(Object.values(cfg?.stages || {}).map((s) => s.step)), "flow_run", "build_many", "pipeline_try", "pipeline_notebook", "notebook", "fetch", "update_libs"]} onChange={setStep} /></div></header>
         <div style={{ maxHeight: name ? 300 : undefined, overflow: "auto" }}><JobsTable jobs={jobs ? shown : null} sel={name} onPick={(n) => go(`#/jobs/${n}`)} /></div>
       </div>
       {name && <div className="mt"><JobDetail key={name} name={name} /></div>}

@@ -300,6 +300,9 @@ def _static_pipeline_labels(pdir: Path, out_col: str = "ner_chunk") -> tuple[lis
     mergers' white / black lists applied) and ModernBERT stages' labels. Rule stages (contextual parsers, regex / text
     matchers) keep their labels in binary files: they are counted, not read. -> (labels, rule stages)"""
     from . import library as L
+    if (pdir / "custom.json").exists():                        # a Custom Pipeline: its build knew every label, renamed ones too
+        d = json.loads((pdir / "custom.json").read_text())
+        return sorted(d["labels"]), int(d.get("unknown") or 0)   # unknown: the Models Hub's rule models, their labels are not listed
     cols: dict[str, set] = {}
     bert_dirs = {b.get("stage"): b.get("model_dir") for b in L.bert_stage_paths(pdir) if b.get("model_dir")}
     n_rules = 0

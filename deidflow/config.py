@@ -30,13 +30,14 @@ SECRETS = HOME / "secrets"
 # where each kind lives, under models_dir / data_dir of the app home (imports, the app's outputs, folders copied in)
 LAYOUT = {"base_pipeline": ("models", "base_pipelines"), "pipeline": ("models", "pipelines"), "bert": ("models", "bert"),
           "ner": ("models", "ner"), "rule_based": ("models", "rule_based"), "guard": ("models", "decision"),
+          "phi_guard": ("models", "phi_guard"),
           "notes": ("data", "notes"), "conll": ("data", "conll"), "preannotation": ("data", "preannotation")}
 
 # library kind -> where its entries go in the config
 KIND_SECTION = {"notes": ("data", "notes"), "conll": ("data", "conll"), "preannotation": ("data", "preannotation"),
                 "pipeline": ("models", "pipelines"), "bert": ("models", "bert"), "base_pipeline": ("models", "base_pipelines"),
                 "guard": ("models", "guards"), "pretrained": ("models", "pretrained"),
-                "ner": ("models", "ner")}
+                "ner": ("models", "ner"), "phi_guard": ("models", "phi_guards")}
 BY_NAME = ("base_pipeline", "pretrained")          # JSL Models Hub names: no file of their own, downloaded on first use
 
 
@@ -107,15 +108,9 @@ def place(cfg: dict, kind: str, *parts: str, make: bool = True) -> Path:
 
 
 def ensure_layout(cfg: dict) -> None:
-    """every layout folder exists; the rule sets that ship with the app are copied into a separate app home once"""
+    """every layout folder exists"""
     for kind in LAYOUT:
         place(cfg, kind)
-    shipped, home = APP_DIR / "models" / "rule_based", place(cfg, "rule_based")
-    if shipped.resolve() != home.resolve() and shipped.exists():
-        for d in shipped.iterdir():
-            if (d / "rules.yaml").exists() and not (home / d.name / "rules.yaml").exists():
-                (home / d.name).mkdir(parents=True, exist_ok=True)
-                shutil.copy(d / "rules.yaml", home / d.name / "rules.yaml")
 
 
 def resolve(cfg: dict, p: str | Path) -> Path:

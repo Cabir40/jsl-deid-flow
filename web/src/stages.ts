@@ -1,7 +1,8 @@
-import type { Config, FlowEdge, FlowNode } from "./api";
+import type { Artifact, Config, FlowEdge, FlowNode, StageField } from "./api";
+import { pipelineProblems } from "./pipeline";
 
 // type column: a column of the stage's input (components/columns ColumnSelect)
-export interface Field { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo"; options?: string[]; help?: string; def: (c: Config) => any; placeholder?: string; showKinds?: string[];
+export interface Field { key: string; label: string; type: "text" | "int" | "float" | "select" | "column" | "textarea" | "combo" | "bool" | "pipeline"; options?: string[]; rows?: number; help?: string; def: (c: Config) => any; placeholder?: string; showKinds?: string[];
   show?: (params: Record<string, any>) => boolean;                        // only shown when this is true
   optionLabels?: Record<string, string>; helpFn?: (params: Record<string, any>) => string }
 /** a select field's options as {value, label}; an older value not in the list stays selectable */
@@ -43,17 +44,28 @@ const FIELD_HOOKS: Record<string, Record<string, Partial<Field>>> = {
 };
 
 /** a stage's settings form: its stage.yaml fields (+ the hooks above) */
-export function stageFields(c: Config | null, stage: string): Field[] {
-  return (c?.stages[stage]?.fields || []).map((f): Field => ({
-    key: f.key, label: f.label, type: f.type, options: f.options, optionLabels: f.option_labels, help: f.help, placeholder: f.placeholder, showKinds: f.show_kinds,
+export const toField = (f: StageField): Field => ({
+    key: f.key, label: f.label, type: f.type, options: f.options, optionLabels: f.option_labels, help: f.help, placeholder: f.placeholder, showKinds: f.show_kinds, rows: f.rows,
+    helpFn: f.option_help ? (p) => [f.option_help![p[f.key]], f.help].filter(Boolean).join(" · ") : undefined,
     def: () => f.default ?? "",
     show: f.hide ? () => false : f.show_if ? (p) => Object.entries(f.show_if!).every(([k, vs]) => (vs || []).includes(p[k])) : undefined,
-    ...(FIELD_HOOKS[stage]?.[f.key] || {}),
-  }));
-}
+});
+export const stageFields = (c: Config | null, stage: string): Field[] =>
+  (c?.stages[stage]?.fields || []).map((f) => ({ ...toField(f), ...(FIELD_HOOKS[stage]?.[f.key] || {}) }));
 
 /** a training stage: its inputs have the train / eval role (stage.yaml inputs role), so its label map and "use" lines apply */
 export const isTraining = (c: Config | null, stage?: string) => !!c?.stages[stage || ""]?.inputs.some((i) => i.role);
+
+/** the stage type a job is of: stages can share one job (the three rule-based ones, the pretrained NER ones, the two PHI leak
+ *  checks), so its params tell them apart */
+export function stageOfJob(c: Config | null, j: { step: string; params?: any }): string {
+  const p = j.params || {}, ks = Object.entries(c?.stages || {}).filter(([, s]) => s.step === j.step && !s.hidden).map(([k]) => k);
+  if (ks.length < 2) return ks[0] || j.step;
+  if (j.step === "rule_based") return ks.find((k) => c!.stages[k].rule_type === p.rule_set?.type) || ks[0];
+  if (j.step === "pretrained_ner") return /^zeroshot/.test(p.hub || "") ? "zero_shot_ner" : /^flashbert/.test(p.hub || "") ? "flashbert" : "medical_ner";
+  if (j.step === "audit") return p.phi_guard ? "phi_guard_check" : "audit";
+  return ks[0];
+}
 
 /** a stage page's title and text (stage.yaml title, blurb) */
 export function stagePage(c: Config | null, stage: string): { title: string; blurb: string } | null {
@@ -79,25 +91,25 @@ export const PREDICTION_INPUTS = ["notes", "conll", "preannotation"];
 export function defaults(stage: string, c: Config | null): Record<string, any> {
   const out: Record<string, any> = {};
   if (!c) return out;
-  for (const f of stageFields(c, stage)) out[f.key] = f.def(c);
+  for (const f of stageFields(c, stage)) out[f.key] = structuredClone(f.def(c));
   return out;
 }
 
 export const KIND_LABEL: Record<string, string> = {
-  notes: "notes", conll: "CoNLL", preannotation: "pre-annotation", pipeline: "pipeline", base_pipeline: "JSL pipeline", pretrained: "pretrained model", bert: "ModernBERT", ner: "NER model", guard: "guard model", rule_based: "rule set",
+  notes: "notes", conll: "CoNLL", preannotation: "pre-annotation", pipeline: "pipeline", base_pipeline: "JSL pipeline", pretrained: "pretrained model", bert: "ModernBERT", ner: "NER model", guard: "nano guard", phi_guard: "PHI Guard", rule_based: "rule-based model",
 };
 export const KIND_COLOR: Record<string, string> = {
-  notes: "var(--blue)", preannotation: "var(--blue)", conll: "var(--orange)", pipeline: "var(--teal)", base_pipeline: "var(--teal)", pretrained: "var(--violet)", bert: "var(--teal)", ner: "var(--teal)", guard: "var(--violet)", rule_based: "var(--amber)",
+  notes: "var(--blue)", preannotation: "var(--blue)", conll: "var(--orange)", pipeline: "var(--teal)", base_pipeline: "var(--teal)", pretrained: "var(--violet)", bert: "var(--teal)", ner: "var(--teal)", guard: "var(--violet)", phi_guard: "var(--violet)", rule_based: "var(--amber)",
 };
 export const KIND_BG: Record<string, string> = {
-  notes: "#14283d", preannotation: "#14283d", conll: "#36210f", pipeline: "#0f2f2b", base_pipeline: "#0f2f2b", pretrained: "#251d3d", bert: "#0f2f2b", ner: "#0f2f2b", guard: "#251d3d", rule_based: "#33290f",
+  notes: "#14283d", preannotation: "#14283d", conll: "#36210f", pipeline: "#0f2f2b", base_pipeline: "#0f2f2b", pretrained: "#251d3d", bert: "#0f2f2b", ner: "#0f2f2b", guard: "#251d3d", phi_guard: "#251d3d", rule_based: "#33290f",
 };
-export const KIND_IC: Record<string, string> = { notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", pretrained: "HUB", bert: "BRT", ner: "NER", guard: "GRD", rule_based: "RUL" };
+export const KIND_IC: Record<string, string> = { notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", pretrained: "HUB", bert: "BRT", ner: "NER", guard: "NANO", phi_guard: "GRD", rule_based: "RUL" };
 /** kinds a stage can make (data nodes of these kinds get an input handle) */
-export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll", "rule_based", "notes", "ner", "guard"]);
+export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll", "rule_based", "notes", "ner", "phi_guard"]);
 
 /** what a stage still needs, from the flow's edges (same rule as server/stages.py `missing`) */
-export function missingInputs(c: Config | null, stage: string, nodeId: string, nodes: Record<string, FlowNode>, edges: FlowEdge[]): string[] {
+export function missingInputs(c: Config | null, stage: string, nodeId: string, nodes: Record<string, FlowNode>, edges: FlowEdge[], cat?: Artifact[] | null): string[] {
   if (!c) return [];
   const spec = c.stages[stage];
   if (!spec) return [`'${c.coming[stage] || stage}' can't run yet (next version)`];
@@ -116,6 +128,10 @@ export function missingInputs(c: Config | null, stage: string, nodeId: string, n
       out.push("evaluation needs ground truth: notes have none, connect a CoNLL or a pre-annotation (or switch to prediction only)");
     const refs = data.map((d) => d.ref || ""), dup = [...new Set(refs.filter((r, i) => r && refs.indexOf(r) !== i))];
     if (dup.length) out.push(`two inputs are called ${dup.join(", ")}: their outputs would get the same name`);
+  }
+  if (stage === "custom_pipeline") {
+    const boxes = edges.filter((e) => e.to === nodeId && nodes[e.from]?.type === "data").map((e) => nodes[e.from]);
+    out.push(...pipelineProblems(c, nodes[nodeId]?.params?.stages || [], boxes.map((b) => ({ kind: b.kind!, ref: b.ref || "" })), cat));
   }
   for (const i of spec.inputs) {
     const n = counts[i.key] || 0, what = i.kinds.map((k) => KIND_LABEL[k] || k).join(" / ");

@@ -1,0 +1,177 @@
+label: Custom Pipeline
+icon: "⛓"
+order: 15
+out: pipeline
+uploads: [bert, ner, rule_based]
+# the models its stages use: on the stage page taken from the list of stages, in the Flow also the boxes connected to it
+inputs:
+  - {key: model, kinds: [bert], min: 0, max: 1}
+  - {key: ner, kinds: [ner, pretrained], min: 0, max: 99}
+  - {key: rules, kinds: [rule_based], min: 0, max: 99}
+fields:
+  - key: stages
+    label: stages
+    type: pipeline                    # the list of annotators (web/src/components/pipeline.tsx): insert, delete, move, columns, settings
+    # pick: the first model of this kind the app has is filled in (bert; contextual: a contextual parser)
+    default:
+      - {type: DocumentAssembler, out: document}
+      - {type: InternalDocumentSplitter, in: {text: document}, out: splitter}
+      - {type: Tokenizer, in: {text: splitter}, out: token}
+      - {type: ner, pick: bert, in: {text: splitter, token: token}, out: ner_deid_modernbert}
+      - {type: rules, pick: contextual, in: {text: splitter, token: token}, out: entity_rules_contextual}
+      - {type: ChunkMergeModel, in: {chunks: [entity_rules_contextual, ner_deid_modernbert]}, out: ner_chunk}
+      - {type: LightDeIdentification, in: {text: document, chunk: ner_chunk}, out: masked}
+      - {type: IOBTagger, in: {token: token, chunk: ner_chunk}, out: ner_label}
+  - {key: output, label: "save as (models/pipelines/…)", type: text, default: pipeline_custom}
+  - {key: example, label: example text, type: textarea, rows: 5, default: "", placeholder: "empty = the app's made-up example note", help: "the new pipeline runs on it; the result is on the job page"}
+blurb: >
+  Your own de-id pipelines, annotator by annotator, without a JSL pipeline as the base. Each one is saved as a list of stages; Build
+  makes the pipeline from it, for Prediction and the Flow.
+
+# the stages you can insert. makes: the type of its column · out: its usual name · reads: its inputs {key, type of column, prefer:
+# the usual columns, many: several, in order, show_if: only with these settings} · kinds: it is a model of the app · fields: settings,
+# named like the annotator's parameters (as: list | dict | lines = how the text is read; arg: false = not a parameter itself).
+# brief: the settings its closed line always shows ·
+# hub: names the model box suggests (any other can be typed) · side: left = beside the inputs · more: an example for other parameters.
+# An annotator of sparknlp_jsl / sparknlp without special handling needs no code: an entry here is enough (run.py `plain`).
+annotators:
+  DocumentAssembler:
+    group: text
+    makes: document
+    out: document
+    note: the note as it is
+    more: "idCol: doc_id"
+    fields:
+      - {key: cleanupMode, label: cleanupMode, type: select, options: [disabled, inplace, shrink, shrink_full, each], default: disabled,
+         option_help: {inplace: "⚠ changes the text: chunk positions may no longer match the note", shrink: "⚠ changes the text: chunk positions no longer match the note",
+                       shrink_full: "⚠ changes the text: chunk positions no longer match the note", each: "⚠ changes the text: chunk positions may no longer match the note"}}
+  SentenceDetector:
+    title: Sentence detector
+    group: text
+    makes: document
+    out: splitter
+    note: one sentence per piece
+    brief: [detector]
+    more: "customBounds: ['\\n\\n']"
+    reads: [{key: text, type: document, prefer: [document]}]
+    fields:
+      - {key: detector, label: annotator, type: select, options: [SentenceDetectorDLModel, SentenceDetector], default: SentenceDetectorDLModel, arg: false,
+         option_help: {SentenceDetectorDLModel: "a pretrained model", SentenceDetector: "rule-based and fast"}}
+      - {key: model, label: model, type: combo, side: left, default: sentence_detector_dl_healthcare, options: [sentence_detector_dl_healthcare, sentence_detector_dl], arg: false, show_if: {detector: [SentenceDetectorDLModel]},
+         help: "pick one, or type the name of a SentenceDetectorDLModel of the Models Hub"}
+  InternalDocumentSplitter:
+    group: text
+    makes: document
+    out: splitter
+    note: cuts the note into pieces for the NER models
+    brief: [splitMode, chunkSize, chunkOverlap, maxLength]
+    more: "trimWhitespace: False"
+    reads:
+      - {key: text, type: document, prefer: [document]}
+      - {key: sentence, type: document, prefer: [sentence], show_if: {splitMode: [sentence]}}
+      - {key: token, type: token, prefer: [token_doc], show_if: {splitMode: [token]}}
+    fields:
+      - {key: splitMode, label: splitMode, type: select, options: [recursive, sentence, token, char, regex], default: recursive,
+         option_help: {recursive: "up to chunkSize characters, cut at spaces (as the JSL docwise pipelines)", sentence: "up to maxLength sentences: needs a Sentence detector above",
+                       token: "up to maxLength tokens: needs a Tokenizer of the same text above", char: "up to maxLength characters", regex: "cut at the splitPatterns"}}
+      - {key: chunkSize, label: chunkSize, type: int, default: 512, range: [50, 100000], show_if: {splitMode: [recursive]}, help: characters}
+      - {key: chunkOverlap, label: chunkOverlap, type: int, default: 40, range: [0, 10000], show_if: {splitMode: [recursive]}, help: "characters two pieces share, so a name at a cut is not lost"}
+      - {key: maxLength, label: maxLength, type: int, default: 8, range: [1, 100000], show_if: {splitMode: [sentence, token, char]}, help: "sentences, tokens or characters per piece"}
+      - {key: splitPatterns, label: "splitPatterns (one regex per line)", type: textarea, rows: 2, default: "", as: lines, show_if: {splitMode: [recursive, regex]}, placeholder: '\n\n', help: "recursive, empty: at spaces"}
+  Tokenizer:
+    group: text
+    makes: token
+    out: token
+    note: "token (of the pieces): NER models, IOBTagger · token_doc (of the whole note): rule-based models"
+    more: "exceptions: ['M.D.', 'Dr.']"
+    reads: [{key: text, type: document, prefer: [splitter, document]}]
+  ner:
+    title: NER model
+    group: model
+    makes: chunk
+    out: ner_model_chunk
+    kinds: [bert, ner, pretrained]
+    hub: [ner_deid_subentity_docwise, ner_deid_generic_docwise, ner_deid_subentity_augmented_docwise, ner_deid_subentity_augmented, ner_deid_generic_augmented,
+          ner_deid_large, ner_clinical_large, ner_jsl, bert_token_classifier_ner_clinical, zeroshot_ner_deid_subentity_docwise_medium,
+          zeroshot_ner_deid_subentity_docwise_large, zeroshot_multitask_generic]
+    reads: [{key: text, type: document, prefer: [splitter, document]}, {key: token, type: token, prefer: [token]}]
+    fields:                           # shown for the models they belong to (for: bert, zero_shot, multitask, ner = those with an NerConverterInternal)
+      - {key: threshold, label: threshold, type: float, default: "", range: [0, 1], for: [ner], placeholder: none, help: "NerConverterInternal: chunks below this confidence are dropped, e.g. 0.6"}
+      - {key: blackList, label: blackList, type: text, default: "", as: list, for: [ner], placeholder: none, help: "NerConverterInternal: labels of this model to drop"}
+      - {key: whiteList, label: whiteList, type: text, default: "", as: list, for: [ner], placeholder: every label, help: "NerConverterInternal: keep only these labels of this model"}
+      - {key: min_conf, label: min confidence, type: float, default: 0, for: [bert], help: "drop chunks below it; 0 = keep all"}
+      - key: zs_labels
+        label: "labels to find (one per line, LABEL: description)"
+        type: textarea
+        rows: 5
+        for: [zero_shot, multitask]
+        default: |-
+          NAME: a person's name (patient, doctor, staff, relative)
+          DATE: a date or part of a date
+          HOSPITAL: a hospital, clinic, department or lab name
+          IDNUM: an ID, medical record or account number
+          PHONE: a phone, fax or pager number
+        help: the descriptions are read by the multitask models only
+      - {key: zs_threshold, label: min confidence, type: float, default: 0.5, for: [zero_shot, multitask], help: "0 - 1; chunks below it are dropped"}
+  rules:
+    title: Rule-based model
+    group: model
+    makes: chunk
+    out: entity_rules_chunk
+    kinds: [rule_based, pretrained]
+    hub: [ssn_parser, medical_record_parser, zip_parser, phone_parser, age_parser, account_parser, license_parser, dln_parser, vin_parser, plate_parser,
+          date_of_birth_parser, date_of_death_parser, city_matcher, state_matcher, country_matcher, date_matcher, email_matcher, url_matcher, ip_matcher]
+    reads: [{key: text, type: document, prefer: [document]}, {key: token, type: token, prefer: [token_doc, token]}]
+  ChunkMergeModel:
+    group: chunks
+    makes: chunk
+    out: merged_chunk
+    note: merges chunk columns, filters and renames labels
+    brief: [priority]
+    more: "caseSensitive: False"
+    reads: [{key: chunks, type: chunk, many: true}]
+    fields:
+      - key: priority
+        label: when chunks overlap
+        type: select
+        arg: false
+        options: [longer, confidence, first]
+        option_labels: {longer: longer wins, confidence: more confident wins, first: first input wins}
+        option_help:
+          longer: "the longer chunk; on the same span, the input listed first · selectionStrategy DiverseLonger"
+          confidence: "selectionStrategy Sequential · orderingFeatures ChunkConfidence, ChunkBegin"
+          first: "⚠ selectionStrategy Sequential: \"David\" of the first input beats \"David Hale\" of the second, so \"Hale\" stays in the text"
+        default: longer
+      - {key: blackList, label: blackList, type: text, default: "", as: list, help: "labels to drop, before the merge. A helper label that first has to block others (ICD10_CODE) is dropped in a merger after this one"}
+      - {key: whiteList, label: whiteList, type: text, default: "", as: list, placeholder: every label, help: keep only these labels}
+      - {key: replaceDict, label: "replaceDict (LABEL: NEW_LABEL)", type: textarea, rows: 2, default: "", as: dict, placeholder: "DOCTOR: NAME\nPATIENT: NAME", help: "renames labels; blackList and whiteList use the old names"}
+  IOBTagger:
+    group: output
+    makes: named_entity
+    out: ner_label
+    note: a tag per token, kept in the Prediction output
+    brief: [scheme]
+    reads: [{key: token, type: token, prefer: [token]}, {key: chunk, type: chunk, prefer: [ner_chunk]}]
+    fields:
+      - {key: scheme, label: scheme, type: select, options: [IOB, BIOES], default: IOB}
+  LightDeIdentification:
+    group: output
+    makes: deid
+    out: masked
+    note: "the app reads the columns masked (PHI leak checks) and obfuscated"
+    brief: [mode, maskingPolicy]
+    more: "geoConsistency: True"
+    reads: [{key: text, type: document, prefer: [document]}, {key: chunk, type: chunk, prefer: [ner_chunk]}]
+    fields:
+      - {key: mode, label: mode, type: select, options: [mask, obfuscate], default: mask}
+      - {key: maskingPolicy, label: maskingPolicy, type: select, default: entity_labels, show_if: {mode: [mask]},
+         options: [entity_labels, entity_labels_without_brackets, same_length_chars, same_length_chars_without_brackets, fixed_length_chars],
+         option_help: {entity_labels: "<DATE>", entity_labels_without_brackets: DATE, same_length_chars: "[********]", same_length_chars_without_brackets: "**********", fixed_length_chars: "fixedMaskLength stars"}}
+      - {key: fixedMaskLength, label: fixedMaskLength, type: int, default: 7, range: [1, 100], show_if: {mode: [mask], maskingPolicy: [fixed_length_chars]}}
+      - {key: obfuscateDate, label: obfuscateDate, type: bool, default: true, show_if: {mode: [obfuscate]}, help: "True: dates are moved · False: dates are masked"}
+      - {key: days, label: days, type: int, default: "", range: [-36500, 36500], show_if: {mode: [obfuscate], obfuscateDate: [true]}, help: "how far dates move; empty = a random number (1 - 60), chosen at the build"}
+      - {key: keepYear, label: keepYear, type: bool, default: false, show_if: {mode: [obfuscate], obfuscateDate: [true]}}
+      - {key: unnormalizedDateMode, label: unnormalizedDateMode, type: select, options: [obfuscate, mask, skip], default: obfuscate, show_if: {mode: [obfuscate], obfuscateDate: [true]},
+         option_help: {obfuscate: "a date it can't read: a made-up date", mask: "a date it can't read: <DATE>", skip: "⚠ a date it can't read stays in the text"}}
+      - {key: ageRangesByHipaa, label: ageRangesByHipaa, type: bool, default: false, show_if: {mode: [obfuscate]}, help: "True: ages up to 90 stay, older ones are changed"}
+      - {key: seed, label: seed, type: int, default: 40, range: [-2147483648, 2147483647], show_if: {mode: [obfuscate]}, help: "the same seed gives the same made-up values"}

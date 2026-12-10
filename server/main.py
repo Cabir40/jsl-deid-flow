@@ -31,6 +31,7 @@ from . import configedit as CE  # noqa: E402
 from . import datainfo as DI  # noqa: E402
 from . import dataview as DV  # noqa: E402
 from . import rules as RU  # noqa: E402
+from . import pipelines as PL  # noqa: E402
 
 C.ensure_layout(C.load())                                # models/ + data/ folders; the repo's rule sets
 from . import jobinfo as JI  # noqa: E402
@@ -519,7 +520,62 @@ def labels_write(body: dict = Body(...)):
 
 @app.get("/api/rules")
 def rules_list():
-    return {"rules": RU.listing(), "templates": RU.TEMPLATES, "home": str(RU.rules_dir())}
+    u = RU.uses(cfg())
+    return {"rules": [{**r, "uses": u.get(r["name"]) or {"flows": [], "pipelines": []}} for r in RU.listing()], "home": str(RU.rules_dir()),
+            "options": {t: {k: v[2] for k, v in o.items()} for t, o in RU.OPTIONS.items()}, "example": RU.EXAMPLE}
+
+
+@app.put("/api/rules/{name}/example")
+def rules_example(name: str, body: dict = Body(...)):
+    """the model's own example text"""
+    try:
+        RU.save_example(name, str(body.get("text") or ""))
+        return {"example": RU.example(name)}
+    except FileNotFoundError as e:
+        bad(e, 404)
+
+
+def _rule_share(name: str) -> Path:
+    from . import rulenb
+    try:
+        return rulenb.make(cfg(), name)
+    except ValueError as e:
+        bad(e)
+
+
+@app.get("/api/rules/{name}/notebook")
+def rules_notebook(name: str):
+    """the model's example notebook, with its results (made and run when something changed)"""
+    import json as _json
+    return _json.loads((_rule_share(name) / f"{name}.ipynb").read_text(encoding="utf-8"))
+
+
+@app.get("/api/rules/{name}/download/{what}")
+def rules_download(name: str, what: str):
+    """what = model (the built Spark model, zipped) | notebook (.ipynb) | zip (the notebook, the saved model, its rule files, example text)"""
+    if what not in ("model", "notebook", "zip"):
+        bad(ValueError("model, notebook or zip"), 404)
+    if what == "model":
+        from fastapi.responses import Response
+        try:
+            return Response(RU.model_zip(name), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}_model.zip"'})
+        except ValueError as e:
+            bad(e)
+    f = _rule_share(name) / (f"{name}.ipynb" if what == "notebook" else f"{name}.zip")
+    return FileResponse(f, filename=f.name, media_type="application/x-ipynb+json" if what == "notebook" else "application/zip")
+
+
+@app.post("/api/rules/convert")
+def rules_convert(body: dict = Body(...)):
+    """the editor: {type, content, format, label, options, description, dictionary} -> its YAML, a preview and what is wrong;
+    {yaml, to}: a definition in another format of the editor"""
+    try:
+        if body.get("to"):
+            return RU.editable(str(body.get("yaml") or ""), str(body["to"]))
+        return RU.convert(body.get("type"), str(body.get("content") or "")[:5_000_000], str(body.get("format") or "auto"), str(body.get("label") or ""),
+                          body.get("options"), str(body.get("description") or ""), body.get("dictionary"))
+    except ValueError as e:
+        bad(e)
 
 
 @app.get("/api/rules/{name}")
@@ -533,7 +589,20 @@ def rules_get(name: str):
 @app.put("/api/rules/{name}")
 def rules_put(name: str, body: dict = Body(...)):
     try:
-        return RU.save(name, str(body.get("yaml") or ""))
+        to = str(body.get("rename") or "").strip()
+        if to and to != name and not body.get("new"):        # saved and renamed, in the flows that use it too
+            from . import rename as RN
+            if not RU.NAME_RE.match(to):
+                raise ValueError("name: letters, digits, _ . - only (up to 64)")
+            RN.rename(cfg(), "rule_based", name, "app", to, dry=True)        # checked before anything changes
+            RU.save(name, str(body.get("yaml") or ""))
+            RN.rename(cfg(), "rule_based", name, "app", to)
+        else:
+            to = name
+            RU.save(name, str(body.get("yaml") or ""), bool(body.get("new")))
+        if body.get("example") is not None:
+            RU.save_example(to, body["example"])
+        return RU.get(to)
     except ValueError as e:
         bad(e)
 
@@ -548,10 +617,163 @@ def rules_delete(name: str):
 
 @app.post("/api/rules/test")
 def rules_test(body: dict = Body(...)):
-    """a rule set (its YAML, saved or not) on a sample text -> the chunks it finds"""
+    """{yaml | name, text}: a rule-based model on a text, with the real Spark annotator (server/ruletest.py)"""
+    from . import ruletest as RT
     try:
-        return RU.test(str(body.get("yaml") or ""), str(body.get("text") or "")[:200000], str(body.get("name") or ""))
+        return RT.test(cfg(), RU.test_job(str(body.get("yaml") or "") or None, body.get("name")), str(body.get("text") or "")[:100000])
     except ValueError as e:
+        bad(e)
+
+
+# ---------------------------------------------------------------- custom pipelines (the Custom Pipeline page)
+
+@app.get("/api/pipelines")
+def pipelines_list():
+    return {"pipelines": PL.listing(cfg()), "home": str(PL.home())}
+
+
+@app.post("/api/pipelines/build")
+def pipelines_build(body: dict = Body(...)):
+    """{names}: one -> its build job; several -> one job that builds them one after another"""
+    c, names = cfg(), [str(n) for n in body.get("names") or []]
+    if not names:
+        bad(ValueError("no pipeline chosen"))
+    try:
+        return JI.summary(c, PL.start(c, names[0]) if len(names) == 1 else PL.start_many(c, names))
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, KeyError) as e:
+        bad(e)
+
+
+@app.get("/api/pipelines/{name}")
+def pipelines_get(name: str):
+    try:
+        return PL.get(cfg(), name)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+
+
+@app.put("/api/pipelines/{name}")
+def pipelines_save(name: str, body: dict = Body(...)):
+    """{stages, example, description, was}: was = the pipeline it is an edit of (null: a new one)"""
+    try:
+        return PL.save(cfg(), name, body, str(body["was"]) if body.get("was") else None)
+    except (ValueError, FileNotFoundError, OSError) as e:
+        bad(e)
+
+
+@app.delete("/api/pipelines/{name}")
+def pipelines_delete(name: str):
+    try:
+        return PL.delete(cfg(), name)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+
+
+@app.post("/api/pipelines/{name}/test")
+def pipelines_test(name: str, body: dict = Body(...)):
+    """{text}: the built pipeline on a text -> a job; its example.json is the result"""
+    c = cfg()
+    try:
+        return JI.summary(c, PL.test(c, name, str(body.get("text") or "")))
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except ValueError as e:
+        bad(e)
+
+
+@app.post("/api/pipelines/{name}/notebook")
+def pipelines_notebook(name: str, body: dict = Body(default={})):
+    """{kind: use | build}: that notebook of the pipeline with its results: {notebook}, or {job} that is making it (ask again
+    when it is done). use: load the built pipeline and run it; build: the saved stages as code"""
+    import json as _json
+    from . import pipenb as NB
+    c, kind = cfg(), "build" if body.get("kind") == "build" else "use"
+    try:
+        f = NB.ready(c, name, kind)
+        return {"notebook": _json.loads(f.read_text(encoding="utf-8"))} if f else {"job": NB.start(c, name, kind).name}
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, KeyError) as e:
+        bad(e)
+
+
+@app.get("/api/pipelines/{name}/parts")
+def pipelines_parts(name: str):
+    """every stage of the saved list: annotator, inputs, output, settings, its rules as a file, its model's size here"""
+    from . import pipebuild as PB
+    try:
+        return {"parts": PB.table(cfg(), name)}
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, KeyError) as e:
+        bad(e)
+
+
+def _zip(top: str, entries: list, filename: str):
+    from fastapi.responses import StreamingResponse
+    from . import pipenb as NB
+    return StreamingResponse(NB.stream(top, entries), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/pipelines/{name}/parts/{n}/{what}")
+def pipelines_part(name: str, n: int, what: str):
+    """stage n of the saved list: config (a rule-based model's rules, as its annotator's file) | model (its model folder, zipped)"""
+    from fastapi.responses import Response
+    from . import pipebuild as PB
+    c = cfg()
+    try:
+        p = PB.params(c, name)
+        s = p["stages"][n - 1] if 0 < n <= len(p["stages"]) else {}
+        m = PB.model_of(p, s)
+        if not m or what not in ("config", "model"):
+            raise FileNotFoundError("no such file")
+        ref = s["model"]["ref"]
+        if what == "config":
+            f = PB.config_file(m["rules"]) if m.get("rules") else None
+            if not f:
+                raise FileNotFoundError(f"{ref} has no rule file")
+            return Response(f[1], media_type="text/plain; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{ref}_{f[0]}"'})
+        d = PB.model_folder(c, s, m)
+        if not d:
+            raise FileNotFoundError(f"the model of {ref} is not on this machine yet: build the pipeline first")
+        return _zip(f"{ref}_model", [(str(f.relative_to(d)), f) for f in sorted(d.rglob("*")) if f.is_file()], f"{ref}_model.zip")
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, KeyError) as e:
+        bad(e)
+
+
+@app.get("/api/pipelines/{name}/download/{what}")
+def pipelines_download(name: str, what: str):
+    """pipeline (the saved Spark pipeline, with its ModernBERT model if it has one) | notebook (how to use it) | zip (both) |
+    build_notebook (how it is built) | build_zip (+ the rule files and the models the Models Hub does not have)"""
+    from . import pipebuild as PB
+    from . import pipenb as NB
+    c = cfg()
+    if what not in ("pipeline", "notebook", "zip", "build_notebook", "build_zip"):
+        bad(ValueError("pipeline, notebook, zip, build_notebook or build_zip"), 404)
+    try:
+        build = what.startswith("build_")
+        nb = None if what == "pipeline" else NB.ready(c, name, "build" if build else "use")
+        if what != "pipeline" and not nb:
+            raise ValueError(f"the notebook of {name} is not made yet: open it once (Notebook)")
+        if what.endswith("notebook"):
+            return FileResponse(nb, filename=nb.name, media_type="application/x-ipynb+json")
+        if build:
+            p = PB.params(c, name)
+            return _zip(f"{name}_build", [(nb.name, nb), *PB.model_files(c, p), ("example.txt", p["text"])], f"{name}_build.zip")
+        x = NB.facts(c, name)
+        top = f"{name}_pipeline" if what == "pipeline" else name
+        return _zip(top if x["bert"] or what == "zip" else "", NB.files(x, nb), f"{top}.zip")
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, KeyError) as e:
         bad(e)
 
 
@@ -1018,6 +1240,8 @@ def update_libs():
         bad(ValueError(f"a job is running ({', '.join(run[:3])}): wait for it or stop it first"))
     if not LB.license_status(c)["present"]:
         bad(ValueError("upload the licence first"))
+    from . import ruletest as RT
+    RT.stop()                                            # the rule editor's test session uses them too
     return JI.summary(c, J.start(c, "update_libs", {}, "update the Spark NLP libraries"))
 
 

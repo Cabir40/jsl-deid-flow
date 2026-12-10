@@ -15,3 +15,5 @@ nbclient
 ipykernel
 # the evaluation report as Excel
 openpyxl
+# PHI Guard (ONNX) leak check
+onnxruntime

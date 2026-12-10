@@ -71,6 +71,13 @@ function CodeCell({ cell, running }: { cell: NbCell; running: boolean }) {
   );
 }
 
+/** a notebook's cells with their outputs; next: the cell that runs now */
+export function NbCells({ cells, next }: { cells: NbCell[]; next?: NbCell | null }) {
+  return <div className="nb-cells">{cells.map((c, i) => c.cell_type === "markdown"
+    ? <div key={i} className="nb-cell md"><div className="nb-n" /><div className="nb-body"><Markdown text={src(c.source)} /></div></div>
+    : c.cell_type === "code" ? <CodeCell key={i} cell={c} running={!!next && c === next} /> : null)}</div>;
+}
+
 /** JupyterLab next to the app (Docker): a link to a path under the app home, with its token */
 function useJupyter() {
   const [j] = usePoll(() => api.jupyter(), 0, []);
@@ -115,11 +122,7 @@ function NotebookView({ name, onDeleted }: { name: string; onDeleted: () => void
           : <button className="btn primary" onClick={run}>▶ Run notebook</button>}
         <button className="btn danger" disabled={running} onClick={del}>Delete</button>
       </div>
-      <div className="nb-cells">
-        {d.notebook.cells.map((c, i) => c.cell_type === "markdown"
-          ? <div key={i} className="nb-cell md"><div className="nb-n" /><div className="nb-body"><Markdown text={src(c.source)} /></div></div>
-          : c.cell_type === "code" ? <CodeCell key={i} cell={c} running={c === next} /> : null)}
-      </div>
+      <NbCells cells={d.notebook.cells} next={next} />
     </div>
   );
 }

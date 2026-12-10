@@ -1,5 +1,5 @@
-"""DecisionModel job: downloads a PHI Guard of the JSL Models Hub, tries it on a raw and a masked sentence and makes it a guard
-model of the app: models/decision/<output>/meta.json (steps/guard.py). Connect its box to PHI leak check.
+"""DecisionModel job: downloads a PHI Guard of the JSL Models Hub, tries it on a raw and a masked sentence and makes it a PHI Guard
+of the app: models/phi_guard/<output>/meta.json (steps/guard.py). Connect its box to PHI leak check · PHI Guard.
 
 params: hub, mode (leak | harmful; None: a model with one question), output
 """
@@ -12,9 +12,9 @@ from steps.common import C, load_job, start_spark
 from steps.guard import score
 
 job, P, cfg = load_job()
-out = C.place(cfg, "guard", P["output"])
+out = C.place(cfg, "phi_guard", P["output"])
 if out.exists() and not (out / "meta.json").exists():
-    raise SystemExit(f"Error: {P['output']} is an uploaded guard model: use another name")
+    raise SystemExit(f"Error: {P['output']} is an uploaded PHI Guard: use another name")
 meta = {"type": "hub", "hub": P["hub"], "mode": P.get("mode")}
 spark = start_spark(cfg)
 tests = ["Patient Maria Gonzalez was seen at Lakeside General on 03/14/2025, phone (217) 555-0198.",

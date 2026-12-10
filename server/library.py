@@ -31,7 +31,8 @@ KINDS = {
     "preannotation": {"label": "pre-annotation", "hint": "parquet file or folder with ner_chunk and masked columns"},
     "bert": {"label": "ModernBERT model", "hint": "folder with config.json, tokenizer files and weights"},
     "pipeline": {"label": "Spark NLP pipeline", "hint": "saved PipelineModel folder (metadata/ + stages/), zipped or as a folder"},
-    "guard": {"label": "guard model", "hint": "folder with questions.json, code/inference.py, encoder/, tokenizer/, model.safetensors"},
+    "phi_guard": {"label": "PHI Guard model", "hint": "a phi-guard-…-onnx folder: model.onnx, score.py, config.json, note.json, tokenizer.json"},
+    "guard": {"label": "nano guard model", "hint": "folder with questions.json, code/inference.py, encoder/, tokenizer/, model.safetensors"},
     "base_pipeline": {"label": "JSL pretrained pipeline", "hint": "a JSL model name, downloaded with the licence on first use"},
     "ner": {"label": "Spark NER model", "hint": "a saved MedicalNerModel / MedicalBertForTokenClassifier folder, or a models/ner folder of the app"},
     "rule_based": {"label": "rule set", "hint": "rules.yaml, a saved rule model, a ContextualParser .json, or regex~LABEL / phrase#LABEL lines"},
@@ -205,6 +206,13 @@ def find_root(kind: str, folder: Path) -> Path:
         if dirs:
             return _shallowest(dirs)
         raise ValueError("no Spark pipeline folder (metadata/ + stages/) found")
+    if kind == "phi_guard":
+        dirs = [p.parent for p in files if p.name == "model.onnx" and (p.parent / "score.py").exists()]
+        if len(dirs) > 1:
+            raise ValueError(f"{len(dirs)} PHI Guard folders found ({', '.join(sorted(d.name for d in dirs))}): upload them one by one")
+        if dirs:
+            return dirs[0]
+        raise ValueError("no PHI Guard folder (model.onnx + score.py) found")
     if kind == "guard":
         dirs = [p.parent for p in files if p.name == "questions.json" and (p.parent / "code" / "inference.py").exists()]
         if dirs:
@@ -216,6 +224,16 @@ def find_root(kind: str, folder: Path) -> Path:
             return _shallowest(dirs)
         raise ValueError("no NER model folder (meta.json + model/) found")
     raise ValueError(f"unknown kind {kind}")
+
+
+def guard_kind(folder: Path, kind: str) -> str:
+    """which of the two leak check models an unpacked upload is: phi_guard (model.onnx + score.py) or guard (nano:
+    questions.json + code/inference.py); neither: kind as asked (find_root then says what is missing)"""
+    if any((p.parent / "score.py").exists() for p in folder.rglob("model.onnx")):
+        return "phi_guard"
+    if any((p.parent / "code" / "inference.py").exists() for p in folder.rglob("questions.json")):
+        return "guard"
+    return kind
 
 
 NER_CLASSES = {"MedicalNerModel": "ner", "MedicalBertForTokenClassifier": "bert_ner"}
@@ -263,6 +281,7 @@ def bert_stage_paths(pipeline: Path) -> list[dict]:
             out.append({"stage": f.parts[-3], "error": f"cannot read the stage's function: {e}"})
             continue
         out.append({"stage": f.parts[-3], "model_dir": cells.get("model_dir"), "utils_dir": cells.get("utils_dir"),
+                    "settings": {k: v for k, v in cells.items() if k not in ("model_dir", "utils_dir")},
                     "ok": bool(cells.get("model_dir") and Path(str(cells["model_dir"])).exists()
                                and cells.get("utils_dir") and (Path(str(cells["utils_dir"])) / "predict_phi.py").exists())})
     return out

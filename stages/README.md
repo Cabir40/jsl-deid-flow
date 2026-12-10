@@ -38,12 +38,19 @@ blurb: >
   The text at the top of the stage page.
 ```
 
-Field types: `text`, `int`, `float`, `select`, `column` (a column of the input), `textarea`, `combo` (type a value, or pick one
-of `options`). `default_from` is a dotted
+Field types: `text`, `int`, `float`, `select`, `column` (a column of the input), `textarea` (`rows`), `bool`, `pipeline` (Custom Pipeline's list of
+stages), `combo` (type a value, or pick one
+of `options`). `option_help: {a: …}`: a help text per option of a select. `default_from` is a dotted
 path into config.yaml (`threads.<name>`: the effective thread count).
 
 Data kinds: `notes`, `conll`, `preannotation`, `pipeline`, `base_pipeline`, `pretrained`, `bert`, `ner`, `rule_based`, `guard`
 (server/stages.py KINDS, web/src/stages.ts KIND_*).
+
+## Custom Pipeline's annotators
+
+`annotators:` in stages/pipeline/custom_pipeline/stage.yaml lists what its list of stages can hold: the columns an annotator reads, the
+type of column it makes, its settings (named like its parameters). Another annotator that only needs its columns and `setX(...)`
+calls is an entry there, no code.
 
 ## build.py
 

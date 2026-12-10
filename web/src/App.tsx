@@ -5,7 +5,7 @@ import { FlowPage } from "./flow/FlowPage";
 import { LibraryPage } from "./pages/library";
 import { ConfigPage } from "./pages/config";
 import { JobsPage, Overview, StagePage } from "./pages/pages";
-import { stagePage } from "./stages";
+import { stageOfJob, stagePage } from "./stages";
 import { usePoll } from "./util";
 
 function useHash() {
@@ -69,7 +69,7 @@ export function App() {
   }, [jobs, reloadCat]);
 
   const running = (jobs || []).filter((j) => j.status === "running");
-  const runningOf = (step: string) => running.filter((j) => j.step === step).length;
+  const runningOf = (stage: string) => running.filter((j) => stageOfJob(cfg, j) === stage).length;
   const slim = page === "flow" && !wide;
   const nav = (h: string, n: string, label: string, badge?: number | string, gray?: boolean) => {
     const on = hash === h || (h !== "#/flow" && hash.startsWith(h + "/")) || (h === "#/flow" && page === "flow");
@@ -83,7 +83,7 @@ export function App() {
 
   let body;
   if (page === "overview") body = <Overview />;
-  else if (page === "stage" && cfg?.stages[parts[1]]) body = <StagePage stage={parts[1]} />;
+  else if (page === "stage" && cfg?.stages[parts[1]]) body = <StagePage stage={parts[1]} item={parts.slice(2).map(decodeURIComponent).join("/")} />;
   else if (page === "jobs") body = <JobsPage name={parts[1] ? decodeURIComponent(parts[1]) : undefined} />;
   else if (page === "data") body = <LibraryPage />;
   else if (page === "config") body = <ConfigPage />;
@@ -99,7 +99,7 @@ export function App() {
           {nav("#/overview", "⌂", "Overview", running.length || undefined)}
           {(cfg?.groups || []).filter((g) => g.stages.length).map((g) => <Fragment key={g.key}>
             <h6>{g.label}</h6>
-            {g.stages.map((s) => nav(`#/stage/${s}`, cfg!.stages[s].icon, stagePage(cfg, s)!.title, runningOf(cfg!.stages[s].step) || undefined))}
+            {g.stages.map((s) => nav(`#/stage/${s}`, cfg!.stages[s].icon, stagePage(cfg, s)!.title, runningOf(s) || undefined))}
           </Fragment>)}
           <h6>Workspace</h6>
           {nav("#/jobs", "≡", "All jobs", jobs?.length, true)}

@@ -8,8 +8,12 @@ import { Modal } from "./ui";
 export const VIEWABLE = ["notes", "conll", "preannotation"];
 
 const PALETTE = ["#f2b441", "#5aa9f2", "#3fd68f", "#f2766b", "#a58bf5", "#4fd1c5", "#f59ad1", "#c3d64f", "#f29b52", "#8fb4ff", "#e3c86b", "#6be3a4"];
+/** the usual PHI labels: colours that can be told apart where they stand together */
+const USUAL: Record<string, string> = { NAME: "#3fd68f", PATIENT: "#3fd68f", DOCTOR: "#a3e05a", USERNAME: "#7fd6b4", DATE: "#f2b441", AGE: "#f2766b", PHONE: "#f59ad1", FAX: "#e07ad0", EMAIL: "#f2914a", URL: "#c99a6b",
+  SSN: "#a58bf5", IDNUM: "#c3a6ff", ID: "#c3a6ff", MEDICALRECORD: "#8f7bea", ACCOUNT: "#d68bf5", LICENSE: "#9aa3ff", DLN: "#b59be0", VIN: "#8c9be8", PLATE: "#b0a0c8", IP: "#d9c55c", DEVICE: "#b8b090",
+  HOSPITAL: "#5aa9f2", ORGANIZATION: "#7cc0ff", PROFESSION: "#e3c0a0", LOCATION: "#4fd1c5", STREET: "#4fd1c5", CITY: "#38b5c9", STATE: "#6fd8e0", COUNTRY: "#5fb8a8", ZIP: "#9be3e8" };
 /** the same colour for a label everywhere */
-export const labelColor = (l: string) => { let h = 0; for (const c of l) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
+export const labelColor = (l: string) => { if (USUAL[l]) return USUAL[l]; let h = 0; for (const c of l) h = (h * 31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; };
 
 /** a notes file / CoNLL / pre-annotation in a large window: its notes on the left, one note's text and labels on the right */
 export function DataViewer({ kind, refName, source, onClose }: { kind: string; refName: string; source: string; onClose: () => void }) {
@@ -91,7 +95,7 @@ function NoteView({ kind, refName, source, i }: { kind: string; refName: string;
 }
 
 /** the text with its spans highlighted (overlapping spans: the first one is shown) */
-export function Marked({ text, spans }: { text: string; spans: ViewSpan[] }) {
+export function Marked({ text, spans, at }: { text: string; spans: ViewSpan[]; at?: number | null }) {   // at: the span to point out, by its start
   const segs = useMemo(() => {
     const out: (string | JSX.Element)[] = [];
     let pos = 0;
@@ -99,13 +103,13 @@ export function Marked({ text, spans }: { text: string; spans: ViewSpan[] }) {
       if (s.start < pos) continue;
       if (s.start > pos) out.push(text.slice(pos, s.start));
       const c = labelColor(s.label);
-      out.push(<mark key={s.start} style={{ background: c + "30", boxShadow: `inset 0 -2px 0 ${c}`, color: "var(--text)", borderRadius: 3, padding: "0 1px" }}
+      out.push(<mark key={s.start} data-at={s.start} style={{ background: c + (s.start === at ? "88" : "30"), boxShadow: s.start === at ? `0 0 0 2px ${c}` : `inset 0 -2px 0 ${c}`, color: "var(--text)", borderRadius: 3, padding: "0 1px" }}
         title={`${s.label}${s.conf ? ` · confidence ${Number(s.conf).toFixed(2)}` : ""}${s.source ? ` · ${s.source}` : ""}`}>
         {text.slice(s.start, s.end)}<span className="dv-lab" style={{ color: c }}>{s.label}</span></mark>);
       pos = s.end;
     }
     out.push(text.slice(pos));
     return out;
-  }, [text, spans]);
+  }, [text, spans, at]);
   return <pre className="dv-text">{segs}</pre>;
 }

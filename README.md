@@ -18,9 +18,7 @@ models/
   pipelines/        de-id ("teacher") pipelines: made by Build Pipeline, or copied in
   bert/             ModernBERT PHI NER models (Hugging Face folders): trained by the app, or copied in
   ner/              Spark NLP NER models (for the coming Train Spark NER stage)
-  rule_based/       rule sets: <name>/rules.yaml + the rule file and fitted model a build saves
-    name_cues/        NAME after cue words / before credentials (built in)
-    hospital_names/   HOSPITAL names (built in)
+  rule_based/       rule-based models: <name>/rules.yaml + the rule file and fitted model a build saves
   decision/         decision / guard models for the PHI leak check
 data/
   notes/            <name>.csv or .parquet with a text column
@@ -43,12 +41,14 @@ rule sets' `rules.yaml` files are in git.
 | *Data processing* · **Label filter** | Keeps or drops labels of a CoNLL or pre-annotation (the others become O); can drop notes without entities and repeated notes. |
 | *Data processing* · **Label checker** | Finds label errors inside each note without a model: words labelled in one place and not in another, or with two labels. Reports them, and can label the missed ones. |
 | *Data processing* · **Merge CoNLLs** | Several CoNLLs and pre-annotations into one CoNLL, repeated notes once. |
-| *Pretrained models* · **Medical NER, Zero-shot NER, FlashBERT, DecisionModel** | Sets up a model of the JSL Models Hub without training: which model, the labels to find and the min confidence (zero-shot), tried on an example note. The NER ones connect to Build Pipeline, a DecisionModel (PHI Guard) to PHI leak check. |
+| *Pretrained models* · **Medical NER, Zero-shot NER, FlashBERT, DecisionModel** | Sets up a model of the JSL Models Hub without training: which model, the labels to find and the min confidence (zero-shot), tried on an example note. The NER ones connect to Build Pipeline, a DecisionModel to PHI leak check · PHI Guard. |
 | *Rule-based models* · **Contextual parser, Regex matcher, Text matcher** | Builds a rule set (regex, contextual or phrases) into its Spark NLP annotator, saves it in `models/rule_based/<name>/` and tries it on an example note. In the Flow, connect its rule set box to Build Pipeline. |
 | *Model training* · **Train ModernBERT** | Fine-tunes a ModernBERT PHI NER model on CoNLL files or pre-annotations (made a CoNLL first, as Code filter does), with a label map and an optional sample of each input (`25%`, `300` notes); loss and F1 charts. |
 | *Model training* · **Train Spark NER** | Trains a Spark NLP NER model (MedicalNerApproach, clinical word embeddings) on CoNLL files or pre-annotations; per-epoch scores in the log. Its model connects to Build Pipeline. |
-| *Decision models* · **PHI leak check** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
+| *Decision models* · **PHI leak check · nano** | Cuts masked notes into overlapping windows and scores each with a local guard model; flags notes with a likely leak and shows the flagged windows. |
+| *Decision models* · **PHI leak check · PHI Guard** | Scores each masked note as a whole with a small PHI Guard model: an uploaded `phi-guard-…-onnx` folder, or a pretrained DecisionModel. The same report. |
 | *Pipelines* · **Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus any number of **rule sets** as rule stages. Saved as a pipeline and tested on an example note. NER models can be merged in: yours (Train Spark NER) or pretrained ones of the JSL Models Hub, e.g. zero-shot models with the labels you list. |
+| *Pipelines* · **Custom Pipeline** | Your own de-id pipeline, annotator by annotator, without a JSL pipeline as the base. It is a list of stages: insert, delete or move any of them up and down, and set its inputs, output and parameters; beside the list, the same stages as a graph, where a line drawn from box to box connects them. Stages: DocumentAssembler, sentence detector, InternalDocumentSplitter, Tokenizer, NER and rule-based models (yours, or any of the JSL Models Hub by name, e.g. `ner_deid_subentity_docwise`, `ssn_parser`), ChunkMergeModel (who wins on an overlap, blackList / whiteList / replaceDict), IOBTagger, LightDeIdentification; *other parameters* takes any further parameter of an annotator. The job page lists every annotator with its columns and settings. Its page lists all your custom pipelines (definitions in `custom_pipelines/` in the app home) with status, latest F1 and the flows that use them: new, edit, test on a text, build, duplicate, delete; tick several to build them one after another or to compare them in Prediction. |
 | *Pipelines* · **Prediction** | Runs one or more pipelines over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; a sample of each dataset (`25%`, `300` notes). Each pipeline × dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels: a **pipelines × datasets** table (precision, recall, F1, found, leaked), the labels × pipelines per dataset, a **classification report** (per label + micro / macro / weighted averages, found and leaked chunks) and the span-level **confusion matrices** of the pipelines side by side, with every miss and false positive shown in its text. **⬇ Excel** downloads the whole report as one workbook (numbers and labels only, no note text). A label map aligns the label sets; map a label to `O` to leave it out of the scores. |
 | **View data** | Any notes file, CoNLL or pre-annotation, note by note, with its labels highlighted; search and label filter. |
 | **Data & models · All jobs · Config** | What is imported and made, every job with its log, the settings and credentials. |
@@ -78,23 +78,20 @@ config.yaml entries, JSL pretrained pipelines, rule sets, and a Prediction's out
 
 ### Rule stages
 
-Build Pipeline can add rule-based NER stages to a pipeline, placed before its rule merger like the JSL pipelines' own
-parsers. In the Flow, add a **Rule-based model** stage (or a **rule set** input box) and connect its rule set box to
-Build Pipeline; on the Build Pipeline page, tick the rule sets instead. A rule set is a small YAML file of one of three
-types:
+Rules next to the NER models, on three pages: **Contextual parser** (`ContextualParser`: a token regex with context words, or a
+dictionary; one label), **Regex matcher** (`RegexMatcherInternal`: Java regexes over the note) and **Text matcher**
+(`TextMatcherInternal`: words and phrases); the last two can have several labels per model.
 
-- **regex**: `RegexMatcherInternal`, Java regexes over the note; context words go in a lookbehind / lookahead, so they
-  are not part of the chunk. Named `parts` keep long patterns readable.
-- **contextual**: `ContextualParser`, a token regex with prefix / suffix context words (for one-token IDs).
-- **phrases**: `TextMatcherInternal`, an exact word / phrase list.
+Each page lists its models with their labels, build status and where they are used:
 
-Each rule set is a folder in [`models/rule_based/`](models/rule_based): built in are `name_cues` (NAME after "Dr",
-"Read by:", "Author:", "Patient:", "Owner:" … or before "RN", "MD", "APRN") and `hospital_names` (HOSPITAL: names
-ending in Hospital, Medical Center, Clinic, Labs …, or right before "Emergency Room"). Create, edit and test sets on
-the Rule-based models page; the Rule-based model stage (and each Build Pipeline) saves a set's rule file and fitted
-model in its folder, ready for
-`RegexMatcherInternalModel.load("models/rule_based/<name>/model")` in a notebook.
+- **+ New model**: paste or type the rules as text, CSV, JSON or YAML; they are checked line by line, with a preview and a test
+- **Edit**, then **Build** (fits the Spark model and tries it on an example note); **Delete**
+- **Upload**: a zip of a saved Spark model is used as it is; a rule file opens in the editor
+- **Test** runs the model on its own example text, which is saved with it
+- **Notebook**: a notebook of the model (its rules, parameters, example text and results) that runs anywhere with a licence, alone or in a zip with
+  the saved Spark model
 
+In the Flow, connect a model's box to Build Pipeline. A pipeline keeps the rules it was built with: after an edit, build it again.
 
 ### A new licence version
 
@@ -209,7 +206,7 @@ steps/         job scripts: build_pipeline, prediction, code_filter, audit, trai
 deidflow/      config (incl. the models/ + data/ layout), jobs, log parsing
 vendor/        helper scripts: predict_phi.py (ModernBERT inference), finetune_phi.py (training),
                code_filter.py, leak_windows.py, model_worker.py
-models/, data/ the app home's model and data folders (READMEs + built-in rule sets only; contents stay out of git)
+models/, data/ the app home's model and data folders (READMEs only; contents stay out of git)
 web/           the web app (React + Vite + React Flow); web/dist is what the server serves
 docker/, Dockerfile, docker-compose.yml   the image
 config.default.yaml   settings a new install starts with
@@ -217,4 +214,4 @@ downloads.yaml        one-click imports listed on Data & models
 ```
 
 When the app home is elsewhere (`DEIDFLOW_HOME`, or `/data` in Docker), the same `models/` and `data/` folders are
-created there on the first start, and the built-in rule sets are copied in.
+created there on the first start.

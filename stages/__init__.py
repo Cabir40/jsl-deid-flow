@@ -22,7 +22,7 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent
-FIELD_TYPES = ("text", "int", "float", "select", "column", "textarea", "combo")
+FIELD_TYPES = ("text", "int", "float", "select", "column", "textarea", "combo", "bool", "pipeline")
 
 
 @lru_cache(maxsize=1)
@@ -163,7 +163,7 @@ def public(cfg: dict | None = None) -> dict:
         st[k] = {**{x: s[x] for x in ("label", "title", "group", "step", "icon", "out", "blurb", "hidden", "inputs")},
                  "fields": [{kk: vv for kk, vv in {**f, "default": field_default(f, cfg)}.items() if kk != "default_from"}
                             for f in s["fields"]],
-                 **{x: s[x] for x in ("rule_type", "uploads") if x in s}}
+                 **{x: s[x] for x in ("rule_type", "uploads", "annotators") if x in s}}
     com = coming()
     return {"stages": st, "coming": {k: v["label"] for k, v in com.items()},
             "groups": [{"key": g["key"], "label": g["label"],

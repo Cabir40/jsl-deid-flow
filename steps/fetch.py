@@ -148,6 +148,12 @@ try:
         shutil.rmtree(tmp, ignore_errors=True)
         print(f"[fetch] rule_based '{name}' -> {', '.join(made)} in {RU.rules_dir()}\n\nDONE", flush=True)
         sys.exit(0)
+    if kind in ("guard", "phi_guard"):                     # uploaded on the other leak check's page: filed where it belongs
+        real = L.guard_kind(tmp, kind)
+        if real != kind:
+            L.check_new(cfg, real, name)
+            print(f"[fetch] this is a {L.KINDS[real]['label']}", flush=True)
+            kind, dest = real, C.place(cfg, real, name)
     if kind == "ner":
         L.wrap_ner(tmp, name)
     root = L.find_root(kind, tmp)

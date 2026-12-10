@@ -18,11 +18,10 @@ spark_nlp_for_healthcare*.json
 aws*.json
 hf_token*
 
-# data, models and results: the models/ and data/ folders keep only their READMEs and the rule sets' rules.yaml
+# data, models and results: the models/ and data/ folders keep only their READMEs
 models/**
 !models/**/
 !models/**/README.md
-!models/rule_based/*/rules.yaml
 data/**
 !data/**/
 !data/**/README.md
@@ -30,6 +29,7 @@ library/
 outputs/
 runs/
 flows/
+/custom_pipelines/
 notebooks/
 cache/
 *.parquet
@@ -58,3 +58,4 @@ __pycache__/
 # web app (built by run.sh / bun run build)
 web/node_modules/
 web/dist/
+.gstack/

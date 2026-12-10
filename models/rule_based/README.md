@@ -1,18 +1,11 @@
-# rule_based/
+# Rule-based models
 
-Rule-based NER models, one folder per rule set:
+One folder per model of the **Contextual parser**, **Regex matcher** and **Text matcher** pages (make, edit, upload, build and
+delete them there):
 
-```
-<name>/rules.yaml   the definition: label, type (regex | contextual | phrases) and its rules
-<name>/rules.txt    the annotator's rule file  (config.json for contextual, phrases.csv for phrases)   } written by
-<name>/model/       the fitted RegexMatcherInternal / ContextualParser / TextMatcherInternal model        } Build Pipeline
-```
+- `rules.yaml`: the definition, the file the editor changes
+- `model/`: the fitted Spark model, made by Build; in a notebook: `RegexMatcherInternalModel.load("models/rule_based/<name>/model")`,
+  `ContextualParserModel` or `TextMatcherInternalModel`
+- `rules.txt`, `config.json` (+ `dictionary.csv`) or `phrases.csv`: the annotator's own files
 
-Create, edit and test rule sets on the **Rule-based models** page. In the Flow, a **Rule-based model** stage builds a
-set (its rule file and fitted model) and its rule set box connects to **Build Pipeline**, which adds the set as a rule
-stage of the pipeline. A fitted model also loads in a notebook, e.g.
-`RegexMatcherInternalModel.load("models/rule_based/name_cues/model")`.
-
-Built in: `name_cues` (NAME after "Dr", "Read by:", "Author:", "Patient:", "Owner:" … or before RN / MD / APRN) and
-`hospital_names` (HOSPITAL: names ending in Hospital, Medical Center, Clinic, Labs …, or right before "Emergency
-Room"). Their `rules.yaml` files are in git; the generated files are not.
+An uploaded Spark model has only `model/` and a small `rules.yaml` with `model: true`.

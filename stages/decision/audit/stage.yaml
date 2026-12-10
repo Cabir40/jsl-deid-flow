@@ -1,11 +1,11 @@
-label: PHI leak check
+label: PHI leak check · nano
 icon: "?"
 order: 10
 out: null
 uploads: [guard]
 inputs:
   - {key: datasets, kinds: [conll, preannotation], min: 1, max: 99}
-  # the guard model: a DecisionModel box or an uploaded one; none connected: the app's (Config, else the newest)
+  # the nano guard model (uploaded); none connected: the app's (Config, else the newest)
   - {key: guard, kinds: [guard], min: 0, max: 1}
 fields:
   - {key: size, label: window (chars), type: int, default: 1200, default_from: defaults.audit.size}
@@ -15,5 +15,5 @@ fields:
   - {key: threads, label: "guard threads (0 = auto)", type: int, default: 0, default_from: threads.audit}
   - {key: workers, label: "guard processes (0 = auto)", type: int, default: 0, default_from: threads.audit_workers}
 blurb: >
-  Windowed PHI leak check with a guard model (a pretrained DecisionModel, or one you upload): masked text is cut into overlapping windows, each one is scored,
+  Windowed PHI leak check with the nano guard model (a zip with questions.json, code/, encoder/, tokenizer/, model.safetensors): masked text is cut into overlapping windows, each one is scored,
   and a note is flagged when any window has P(leak) ≥ the threshold.

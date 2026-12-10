@@ -66,7 +66,7 @@ def monitor(job: Path, every: float = 5.0) -> None:
             last, t_prev = {pid: v[0] for pid, v in procs.items()}, now
 
 
-def start_spark(cfg: dict):
+def start_spark(cfg: dict, override: dict | None = None):
     """Spark NLP for Healthcare session. Licence from cfg["license"] (never printed)."""
     if not Path(cfg["license"]).exists():
         raise SystemExit(f"no Spark NLP for Healthcare licence at {cfg['license']}: upload it on the Config page")
@@ -87,7 +87,7 @@ def start_spark(cfg: dict):
         return active
     import fcntl
     import sparknlp_jsl
-    params = C.spark_params(cfg)
+    params = {**C.spark_params(cfg), **(override or {})}
     # one Spark start at a time: the first start on a machine downloads Spark NLP's jars into the shared Ivy cache, and
     # two jobs doing that at once corrupt it (the JVM then exits); later starts only wait a few seconds
     lock_path = C.HOME / "cache" / "spark_start.lock"
@@ -133,11 +133,11 @@ EXAMPLE_NOTE = ("Record date: 2093-01-13. David Hale, M.D. IP: 203.120.223.13. I
                 "Slides were read at ACME MOLECULAR LABS; seen at Lakeside General Emergency Room.")
 
 
-def rule_approach(cfg: dict, rs: dict, col: str, doc_col: str, tok_in: str, tok: str):
+def rule_approach(cfg: dict, rs: dict, col: str, doc_col: str, tok_in: str, tok: str, folder: Path | None = None):
     """a rule set (server/rules.py for_job) -> (its unfitted annotator, its folder models/rule_based/<name>/); the
     annotator's rule file is written there: rules.txt (regex), config.json (contextual) or phrases.csv (phrases)"""
     from sparknlp_jsl.annotator import ContextualParserApproach, RegexMatcherInternal, TextMatcherInternal
-    rdir = C.place(cfg, "rule_based", rs["name"])
+    rdir = folder or C.place(cfg, "rule_based", rs["name"])   # folder: a test writes its files elsewhere
     rdir.mkdir(parents=True, exist_ok=True)
     if rs.get("model"):                                      # an uploaded fitted model: used as it is (never saved over)
         import sparknlp_jsl.annotator as A
@@ -148,19 +148,32 @@ def rule_approach(cfg: dict, rs: dict, col: str, doc_col: str, tok_in: str, tok:
         return a, rdir
     if rs["type"] == "regex":
         f = rdir / "rules.txt"
-        f.write_text("".join(f"{rx}~{rs['label']}\n" for rx in rs["rules"].values()))
-        a = RegexMatcherInternal().setInputCols([doc_col]).setOutputCol(col).setExternalRules(str(f), "~").setStrategy("MATCH_ALL")
+        labs = rs.get("labels") or [rs["label"]] * len(rs["rules"])          # labels: one per rule (several labels)
+        from server.rules import separator
+        sep = separator(rs["rules"].values())
+        f.write_text("".join(f"{rx}{sep}{lab}\n" for rx, lab in zip(rs["rules"].values(), labs)))
+        a = RegexMatcherInternal().setInputCols([doc_col]).setOutputCol(col).setExternalRules(str(f), sep).setStrategy("MATCH_ALL")
     elif rs["type"] == "contextual":
         f = rdir / "config.json"
         f.write_text(json.dumps({"entity": rs["label"], **rs["config"]}))
         a = ContextualParserApproach().setInputCols([tok_in, tok]).setOutputCol(col).setJsonPath(str(f))
+        if rs.get("dictionary"):
+            d = rdir / "dictionary.csv"
+            d.write_text(rs["dictionary"]["content"])
+            a = a.setDictionary(str(d), options={"delimiter": rs["dictionary"]["delimiter"], "orientation": rs["dictionary"]["orientation"]})
         for k, v in (rs.get("options") or {}).items():
             getattr(a, "set" + k[0].upper() + k[1:])(bool(v))
     else:
         f = rdir / "phrases.csv"
-        f.write_text("".join(f"{ph}#{rs['label']}\n" for ph in rs["phrases"]))
+        labs = rs.get("labels") or [rs["label"]] * len(rs["phrases"])
+        f.write_text("".join(f"{ph}#{lab}\n" for ph, lab in zip(rs["phrases"], labs)))
         a = (TextMatcherInternal().setInputCols([tok_in, tok]).setOutputCol(col).setEntities(str(f)).setDelimiter("#")
              .setCaseSensitive(bool(rs.get("case_sensitive"))).setMergeOverlapping(True))
+        for k, v in (rs.get("options") or {}).items():       # mergeOverlapping, enableStemmer, enableLemmatizer, excludePunctuation
+            getattr(a, "set" + k[0].upper() + k[1:])(bool(v))
+    if rs.get("options"):
+        print(f"{type(a).__name__}: " + " ".join(f".set{k[0].upper() + k[1:]}({bool(v)})" for k, v in
+              {**({"caseSensitive": rs["case_sensitive"]} if "case_sensitive" in rs else {}), **rs["options"]}.items()), flush=True)
     size = len(rs.get("rules") or rs.get("phrases") or [1])
     print(f"rule set {rs['name']}: {type(a).__name__} · label {rs['label']} · {size} {rs['type']} rule(s) -> {col}", flush=True)
     return a, rdir

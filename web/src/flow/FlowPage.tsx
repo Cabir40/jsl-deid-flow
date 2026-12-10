@@ -4,18 +4,20 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, type Config, type Derived, type FlowEdge, type FlowNode, type FlowView, type PlanItem } from "../api";
+import { api, type Config, type Derived, type FlowEdge, type FlowNode, type FlowView, type PlanItem, type PStage } from "../api";
 import { Params } from "../components/jobs";
 import { InfoPanel } from "../components/info";
 import { DataViewer, VIEWABLE } from "../components/dataview";
 import { RulePicker, RuleSetSelect } from "../components/rules";
 import { GuardNote, otherUploads, StageUploads, UploadButton, UPLOADABLE } from "../components/upload";
 import { NotebookDialog } from "../components/notebook";
-import { ColumnSelect } from "../components/columns";
+import { FieldInput } from "../components/fields";
+import { PipelineEditor, PipelineList } from "../components/pipeline";
+import { fillPicks, insertStage, modelKey, placeFor, typeFor, type Model } from "../pipeline";
 import { TrainMapPanel } from "./TrainMapPanel";
-import { ComboIn, Modal, NumIn, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
+import { Modal, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
 import { DND, Palette } from "./Palette";
-import { connectionProblem, defaults, fieldHelp, isTraining, stageFields, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, selectOptions, shown, splitOutputs } from "../stages";
+import { connectionProblem, defaults, fieldHelp, isTraining, stageFields, KIND_BG, KIND_COLOR, KIND_IC, KIND_LABEL, missingInputs, predictionOutputs, PREDICTION_INPUTS, PRODUCED, shown, splitOutputs } from "../stages";
 import { fmtDur, fmtTime, uid, usePoll } from "../util";
 
 type Mode = "monitor" | "edit";
@@ -45,7 +47,7 @@ function StageNode({ id }: NodeProps) {
     status === "stopped" ? (def.stage === "prediction" ? `stopped · ${d.progress?.text || "resumable"}` : "stopped") :
       status === "new" ? "needs input" : status === "soon" ? "next version" : "not run yet";
   let badge: ReactNode = null;
-  if (status === "done" && def.stage === "audit" && d.result) badge = <span className="nbadge red">{d.result.replace("flagged ", "").split(" / ")[0]}</span>;
+  if (status === "done" && spec?.step === "audit" && d.result) badge = <span className="nbadge red">{d.result.replace("flagged ", "").split(" / ")[0]}</span>;
   else if (status === "stopped" && def.stage === "prediction") badge = <span className="nbadge gray">resume</span>;
   else if (status === "failed") badge = <span className="nbadge red">!</span>;
   else if (status === "new") badge = <span className="nbadge">!</span>;
@@ -225,7 +227,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
     for (const e of flowEdges) if (defs[e.from]?.type === "stage" && defs[e.to]?.type === "data") p[e.to] = e.from;
     return p;
   }, [flowEdges, defs]);
-  const missing = useCallback((id: string) => missingInputs(cfg, defs[id]?.stage || "", id, defs, flowEdges), [cfg, defs, flowEdges]);
+  const missing = useCallback((id: string) => missingInputs(cfg, defs[id]?.stage || "", id, defs, flowEdges, cat), [cfg, defs, flowEdges, cat]);
 
   // ------------------------------------------------ history
   const snapshot = () => JSON.stringify({
@@ -307,6 +309,25 @@ function FlowEditor({ edit }: { edit: boolean }) {
     setEdges((es) => [...es, toEdge({ from: id, to: stageId, role: role || undefined })]);
     setSel(id); setDirty(true);
     toast(`added ${KIND_LABEL[kind]} ${first?.ref || ""} and connected it · pick another one in the inspector if needed`);
+  };
+  // a Custom Pipeline's list of stages: the boxes of the models it uses are connected (or added), the others disconnected
+  const setStages = (id: string, stages: PStage[]) => {
+    pushHist(`${id}:stages`);
+    const { defs: D, edges: E } = S.current, before: PStage[] = D[id]?.params?.stages || [], keyOf = (n?: FlowNode) => `${n?.kind}:${n?.ref}`;
+    const want = stages.flatMap((s) => (s.model?.ref ? [s.model] : [])), had = new Set(before.map((s) => modelKey(s.model)));
+    const ins = E.filter((e) => e.target === id), after = downstream(id, E), st = nodes.find((n) => n.id === id)?.position || center();
+    const drop = new Set(ins.filter((e) => had.has(keyOf(D[e.source])) && !want.some((m) => modelKey(m) === keyOf(D[e.source]))).map((e) => e.id));
+    const add: FlowNode[] = [], link: string[] = [];
+    for (const m of want.filter((x) => !ins.some((e) => keyOf(D[e.source]) === modelKey(x)))) {
+      const box = Object.values(D).find((n) => n.type === "data" && keyOf(n) === modelKey(m) && !after.has(n.id));
+      const nid = box?.id || uid("d");
+      if (!box) add.push({ id: nid, x: st.x - 220, y: st.y - 30 + (ins.length + add.length) * 72, type: "data", kind: m.kind, source: m.source, ref: m.ref } as FlowNode);
+      link.push(nid);
+    }
+    setDefs((d) => ({ ...d, ...Object.fromEntries(add.map((n) => [n.id, { ...n, x: 0, y: 0 }])), [id]: { ...d[id], params: { ...(d[id].params || {}), stages } } }));
+    if (add.length) setNodes((ns) => [...ns, ...add.map((n) => ({ id: n.id, type: "data", position: { x: n.x, y: n.y }, data: {} }))]);
+    if (drop.size || link.length) setEdges((es) => [...es.filter((e) => !drop.has(e.id)), ...link.map((from) => toEdge({ from, to: id }))]);
+    setDirty(true);
   };
   const connectInput = (dataId: string, stageId: string, role?: string | null) => {
     if (edges.some((e) => e.source === dataId && e.target === stageId)) return;
@@ -404,6 +425,11 @@ function FlowEditor({ edit }: { edit: boolean }) {
       const out = patch.params?.output;
       if (out !== undefined && ds[id].type === "stage")
         for (const e of S.current.edges) if (e.source === id && n[e.target]?.type === "data") n[e.target] = { ...n[e.target], ref: String(out) };
+      for (const e of S.current.edges) {                       // a model box with another model: the Custom Pipeline stages that use it follow
+        const was = ds[e.source], now = n[e.source], to = n[e.target];
+        if (to?.stage === "custom_pipeline" && was?.type === "data" && modelKey(was as any) !== modelKey(now as any) && now.ref)
+          n[e.target] = { ...to, params: { ...to.params, stages: (to.params?.stages || []).map((s: PStage) => (modelKey(s.model) === modelKey(was as any) ? { ...s, model: { kind: now.kind!, ref: now.ref!, source: now.source || "app" } } : s)) } };
+      }
       return n;
     });
     setDirty(true);
@@ -671,7 +697,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
         </div>
         <Inspector name={name} sel={sel} mode={mode} defs={defs} edges={edges} derived={derived} plan={plan} runner={runner} savedAt={savedAt} dirty={dirty}
           fx={fx} setSel={setSel} setMode={setMode} updateDef={updateDef} setRole={setRole} disconnect={disconnect}
-          runStage={runStage} stopJob={stopJob} showYaml={showYaml} addInput={addInput} connectInput={connectInput} moveMap={moveMap}
+          runStage={runStage} stopJob={stopJob} showYaml={showYaml} addInput={addInput} setStages={setStages} connectInput={connectInput} moveMap={moveMap}
           save={save} reloadFlow={() => api.flow(name).then((v) => { preSig.current = {}; applyView(v); }).catch((e) => toast(e.message, "err"))} />
       </div>
       {modal}
@@ -685,6 +711,7 @@ interface InspProps {
   runner: string | null; savedAt: number; dirty: boolean; fx: FlowCtxT; setSel: (s: string | null) => void; setMode: (m: Mode) => void;
   updateDef: (id: string, p: Partial<FlowNode>, tag?: string) => void; setRole: (edgeId: string, role: string) => void; disconnect: (edgeId: string) => void;
   runStage: (id: string) => void; stopJob: (job: string) => void; showYaml: () => void;
+  setStages: (id: string, stages: PStage[]) => void;
   addInput: (kind: string, stageId: string, role?: string | null, item?: { ref: string; source: "config" | "app" }) => void; connectInput: (dataId: string, stageId: string, role?: string | null) => void;
   moveMap: (dataId: string) => void; reloadFlow: () => void; save: () => void;
 }
@@ -703,7 +730,7 @@ function RenameBox({ node, maker, origin, dirty, onDone }: { node: FlowNode; mak
   const [nm, setNm] = useState(node.ref || "");
   useEffect(() => setNm(node.ref || ""), [node.ref]);
   const blocked = node.kind === "base_pipeline" || node.kind === "pretrained" ? "a pretrained model or pipeline keeps its name"
-    : node.kind === "rule_based" ? "rule sets keep their names (Rule-based models page)"
+    : node.kind === "rule_based" ? "rename it on its Rule-based models page (Edit)"
       : node.source !== "app" && origin === "config" ? "an entry of config.yaml: rename it on the Config page" : null;
   const b = { kind: node.kind!, ref: node.ref!, source: node.source || "config", new: nm.trim() };
   const go_ = () => api.rename({ ...b, dry: true }).then((pl) => {
@@ -782,14 +809,37 @@ function JobMini({ job, running, progress }: { job: string; running?: boolean; p
   );
 }
 
+/** Custom Pipeline in the inspector: its stages, and the editor in a window */
+function PipelineSec({ node, edit, boxes, canvas, onStages }: { node: FlowNode; edit: boolean; boxes: FlowNode[]; canvas: FlowNode[]; onStages: (s: PStage[]) => void }) {
+  const { cfg, cat, toast } = useApp();
+  const [open, setOpen] = useState(false);
+  const [pipes] = usePoll(api.pipes, 0, [node.id]);
+  const stages: PStage[] = node.params?.stages || [], kinds = cfg?.stages.custom_pipeline?.inputs.flatMap((i) => i.kinds) || [];
+  const models: Model[] = (cat || []).filter((a) => kinds.includes(a.kind) && a.exists !== false);
+  for (const b of canvas) if (b.type === "data" && b.ref && kinds.includes(b.kind!) && !models.some((m) => modelKey(m) === `${b.kind}:${b.ref}`))   // made by another stage, not made yet
+    models.push({ kind: b.kind!, ref: b.ref, source: b.source || "app", detail: "on the canvas, not made yet" });
+  useEffect(() => { const n = edit && cat && fillPicks(cfg, stages, (cat as Model[]).filter((a) => (a as any).exists !== false)); if (n) onStages(n); }, [edit, cat, cfg, node.id]);   // eslint-disable-line  a new box: the default list's models
+  const idle = boxes.filter((b) => b.ref && !stages.some((s) => modelKey(s.model) === `${b.kind}:${b.ref}`));
+  return (
+    <div className="sec"><h4>stages · {stages.length}</h4>
+      <PipelineList stages={stages} />
+      {edit && idle.map((b) => { const m = models.find((x) => modelKey(x) === `${b.kind}:${b.ref}`)!, type = typeFor(cfg, m);
+        return <button key={b.id} className="btn small" style={{ margin: "0 6px 6px 0" }} onClick={() => onStages(insertStage(cfg, stages, placeFor(stages, type), type, m, models))}>＋ add {b.ref} as a stage</button>; })}
+      {edit && <div className="row" style={{ gap: 8 }}><button className="btn blue" onClick={() => setOpen(true)}>✎ Edit stages</button>
+        <Select value="" options={[{ value: "", label: "use a saved pipeline's…" }, ...(pipes?.pipelines || []).map((x) => ({ value: x.name, label: x.name }))]} onChange={(v) => v && api.pipeGet(v).then((x) => onStages(x.stages)).catch((e) => toast(e.message, "err"))} /></div>}
+      {open && <Modal huge title={`${node.name} · stages`} onClose={() => setOpen(false)}><div style={{ overflow: "auto", padding: 14 }}><PipelineEditor stages={stages} models={models} onChange={onStages} /></div></Modal>}
+    </div>
+  );
+}
+
 /** a finished stage's results in the inspector, and the button to its full report */
 function StageReport({ stage, job, status }: { stage: string; job: string; status: string }) {
   const { go } = useApp();
   const [cf] = usePoll(() => (stage === "code_filter" && status === "done" ? api.codes(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
   const [tr] = usePoll(() => (stage === "train_bert" && status === "done" ? api.training(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
   const [ev] = usePoll(() => (stage === "prediction" && status !== "run" ? api.evalReport(job) : Promise.resolve(null as any)), 0, [job, stage, status]);
-  const label = ev?.datasets?.length ? "Open evaluation report →" : { audit: "Open audit report →", code_filter: "Open code filter report →", train_bert: "Open training report →",
-    build_pipeline: "Open pipeline report →", prediction: "Open prediction job →", rule_based: "Open rule-based model job →", split_data: "Open split job →" }[stage] || "Open job →";
+  const label = ev?.datasets?.length ? "Open evaluation report →" : { audit: "Open audit report →", phi_guard_check: "Open audit report →", code_filter: "Open code filter report →", train_bert: "Open training report →",
+    build_pipeline: "Open pipeline report →", custom_pipeline: "Open pipeline report →", prediction: "Open prediction job →", rule_based: "Open rule-based model job →", split_data: "Open split job →" }[stage] || "Open job →";
   const f3 = (x: number | null | undefined) => (x == null ? "—" : x.toFixed(3));
   const S = cf?.summary;
   const best = tr?.evals?.length ? tr.evals.reduce((a: any, b: any) => ((b.f1 ?? 0) > (a.f1 ?? 0) ? b : a)) : null;
@@ -948,7 +998,7 @@ function Inspector(p: InspProps) {
         base={ins.map((e) => defs[e.source]).find((x) => x?.kind === "bert" && x.ref) || null}
         map={params.label_map || {}} edit={true}
         onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
-      {spec?.step === "rule_based" && <RuleSetSelect type={spec.rule_type} stage={n.stage!} value={String(params.output || "")} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, output: v } }, `${sel}:output`)} />}
+      {spec?.step === "rule_based" && <RuleSetSelect type={spec.rule_type} value={String(params.output || "")} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, output: v } }, `${sel}:output`)} />}
       {n.stage === "build_pipeline" && (params.rules || []).length > 0 && <RulePicker value={params.rules} edit={edit} onChange={(v) => p.updateDef(sel, { params: { ...params, rules: v } }, `${sel}:rules`)} />}
       {n.stage === "prediction" && params.mode === "eval" && <TrainMapPanel mode="eval"
         inputs={ins.map((e) => ({ node: defs[e.source], role: "data" })).filter((x) => (x.node?.kind === "conll" || x.node?.kind === "preannotation") && x.node.ref)}
@@ -957,22 +1007,15 @@ function Inspector(p: InspProps) {
         ignore={String(params.ignore ?? "").split(",").map((x) => x.trim()).filter(Boolean)}
         map={params.label_map || {}} edit={true}
         onMap={(m) => p.updateDef(sel, { params: { ...params, label_map: m } }, `${sel}:label_map`)} />}
+      {n.stage === "custom_pipeline" && <PipelineSec node={n} edit={edit} boxes={ins.map((e) => defs[e.source]).filter((x) => x?.type === "data")} canvas={Object.values(defs)} onStages={(v) => p.setStages(sel, v)} />}
       <div className="sec"><h4>parameters</h4>
         {edit
-          ? stageFields(cfg, n.stage!).filter((f) => shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) => (
-            <div className="field" key={f.key}><label>{f.label}</label>
-              {f.type === "select" ? <Select value={params[f.key]} options={selectOptions(f, params[f.key])} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
-                : f.type === "column" ? <ColumnSelect art={(() => { const s_ = ins.map((e) => defs[e.source]).find((x) => x?.type === "data" && x.ref); return s_ ? { kind: s_.kind!, ref: s_.ref!, source: s_.source || "config" } : null; })()}
-                  value={String(params[f.key] || "")} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
-                : f.type === "combo" ? <ComboIn value={params[f.key]} options={f.options || []} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
-                : f.type === "textarea" ? <textarea className="in" rows={8} spellCheck={false} style={{ font: "12px/1.5 var(--mono)", width: "100%" }} placeholder={f.placeholder} value={String(params[f.key] ?? f.def(cfg!))}
-                  onChange={(e) => p.updateDef(sel, { params: { ...params, [f.key]: e.target.value } }, `${sel}:${f.key}`)} />
-                : f.type === "text" ? <TextIn value={params[f.key]} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />
-                  : <NumIn value={params[f.key] ?? f.def(cfg!)} float={f.type === "float"} onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />}
-              {fieldHelp(f, params) && <div className="help">{fieldHelp(f, params)}</div>}
-            </div>))
-          : <div className="kv">{stageFields(cfg, n.stage!).filter((f) => shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) =>
-              <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || (f.type === "textarea" ? String(params[f.key]).split("\n").map((x) => x.split(":")[0].trim()).filter(Boolean).join(", ") : String(params[f.key]))}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
+          ? stageFields(cfg, n.stage!).filter((f) => f.type !== "pipeline" && shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) => {
+            const src = ins.map((e) => defs[e.source]).find((x) => x?.type === "data" && x.ref);
+            return <FieldInput key={f.key} f={f} params={params} art={src ? { kind: src.kind!, ref: src.ref!, source: src.source || "config" } : null}
+              onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />; })
+          : <div className="kv">{stageFields(cfg, n.stage!).filter((f) => f.type !== "pipeline" && shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) =>
+              <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || (f.type === "bool" ? (params[f.key] ? "True" : "False") : f.key === "zs_labels" ? String(params[f.key]).split("\n").map((x) => x.split(":")[0].trim()).filter(Boolean).join(", ") : String(params[f.key]).slice(0, 160))}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
         {edit && d.status === "run" && <div className="note">running: changes apply to the next run</div>}
       </div>
       {d.job && (!edit || st === "run") && <JobMini job={d.job} running={st === "run"} progress={edit && st === "run" ? d.progress : undefined} />}   {/* edit mode: while it runs */}

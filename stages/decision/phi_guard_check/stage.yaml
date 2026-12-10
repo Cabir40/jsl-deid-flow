@@ -1,0 +1,22 @@
+label: PHI leak check · PHI Guard
+icon: "G"
+order: 20
+step: audit                # the leak check job (stages/decision/audit/run.py): the same report as the nano one
+out: null
+uploads: [phi_guard]
+inputs:
+  - {key: datasets, kinds: [conll, preannotation], min: 1, max: 99}
+  # an uploaded phi-guard-…-onnx folder, or a DecisionModel box (Pretrained models)
+  - {key: phi_guard, kinds: [phi_guard], min: 1, max: 1}
+fields:
+  - {key: question, label: question, type: select, options: [leak, harmful], default: leak,
+     option_labels: {leak: "is any PHI left?", harmful: "is harmful PHI left? (names, IDs, contacts …)"},
+     help: "for an uploaded model; a DecisionModel box has its own question"}
+  - {key: threshold, label: threshold P(leak), type: float, default: 0.5, help: "the models are calibrated for 0.5"}
+  - {key: sample_n, label: "notes per dataset (0 = all)", type: int, default: 0, default_from: defaults.audit.sample_n}
+  - {key: threads, label: "threads per process (0 = auto)", type: int, default: 0}
+  - {key: workers, label: "processes (0 = auto)", type: int, default: 0}
+blurb: >
+  PHI leak check with a PHI Guard model: each masked note is scored as a whole (the model reads all of it, as it was
+  calibrated), and flagged when P(leak) ≥ the threshold. Upload a phi-guard-…-onnx folder as a zip (model.onnx, score.py,
+  config.json, note.json, tokenizer.json), or connect a DecisionModel box. Small and fast on CPU; no text leaves the machine.
