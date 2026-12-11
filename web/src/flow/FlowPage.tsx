@@ -1140,6 +1140,7 @@ function Inspector(p: InspProps) {
           <button className={`btn ${st === "stopped" && n.stage === "prediction" ? "primary" : ""}`} disabled={!!miss.length || p.dirty || !!p.runner}
             title={p.dirty ? "save first" : miss.length ? "needs input" : p.runner ? "the whole flow is running" : ""} onClick={() => p.runStage(sel)}>
             {st === "stopped" && n.stage === "prediction" ? "▶ Resume" : st === "done" || st === "failed" || st === "stopped" ? "▶ Run again" : "▶ Run this stage"}</button>)}
+        {edit && d.job && st !== "run" && <button className="btn" title={`its last run (${d.job}): the log, and its report (evaluation, training, audit …)`} onClick={() => go(`#/jobs/${d.job}`)}>{n.stage === "prediction" && n.params?.mode === "eval" ? "Open evaluation report ↗" : "Open last run ↗"}</button>}
         {edit && <button className="btn" title="the same settings and inputs, its own name and outputs (Ctrl+D)" onClick={() => fx.duplicate(sel)}>⧉ Duplicate</button>}
         {edit && <button className="btn danger" onClick={() => fx.askDelete(sel)}>Delete stage</button>}
       </div>
