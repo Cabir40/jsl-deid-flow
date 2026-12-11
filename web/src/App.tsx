@@ -98,13 +98,13 @@ export function App() {
           <h6>Flow</h6>
           {nav("#/flow", "◈", "Flow")}
           {nav("#/overview", "⌂", "Overview", running.length || undefined)}
+          {nav("#/data", "◫", "Data & models")}
           {(cfg?.groups || []).filter((g) => g.stages.length).map((g) => <Fragment key={g.key}>
             <h6>{g.label}</h6>
             {g.stages.map((s) => nav(`#/stage/${s}`, cfg!.stages[s].icon, stagePage(cfg, s)!.title, runningOf(s) || undefined))}
           </Fragment>)}
           <h6>Workspace</h6>
           {nav("#/jobs", "≡", "All jobs", jobs?.length, true)}
-          {nav("#/data", "◫", "Data & models")}
           {nav("#/config", "⚙", "Config", cfg && cfg.ok !== cfg.total ? "!" : undefined)}
           <UpdateApp nav={(onClick, badge) => <a className="nav" href="#" title="Update the app: pull the latest commit" onClick={(e) => { e.preventDefault(); onClick(); }}>
             <span className="n">⟳</span><span className="lbl">Update</span>{badge ? <span className="badge" title={`${badge} new commit(s)`}>{badge}</span> : null}</a>} />
