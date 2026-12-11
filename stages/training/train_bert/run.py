@@ -84,7 +84,8 @@ if P.get("label_map"):                                   # the training stage's 
     (data / "label_map.json").write_text(json.dumps({"map": m, "files": done, "model": msum}, indent=1))
 cmd = [sys.executable, VENDOR / "finetune_phi.py", "--base", base, "--out", out,
        "--train", *train_paths,
-       "--epochs", P["epochs"], "--lr", P["lr"], "--bs", P["batch"], "--max-len", P["max_len"], "--seed", P["seed"]]
+       "--epochs", P["epochs"], "--lr", P["lr"], "--bs", P["batch"], "--max-len", P["max_len"], "--seed", P["seed"],
+       "--keep-last", C.place(cfg, "bert", f"{P['output']}_last")]          # the last epoch too: models/bert/<name>_last
 if P.get("eval"):
     cmd += ["--eval", *eval_paths]
 threads = int(P.get("threads") or 0) or (os.cpu_count() or 1)   # torch CPU threads; 0 = every vCPU
@@ -97,6 +98,8 @@ run(cmd)
 try:                                                     # keep what the app knows about it (info panels)
     from server import datainfo as _DI
     _DI.info(cfg, "bert", out / "model")
+    if (C.place(cfg, "bert", f"{P['output']}_last") / "model").exists():
+        _DI.info(cfg, "bert", C.place(cfg, "bert", f"{P['output']}_last") / "model")
 except Exception as _e:                                   # noqa: BLE001
     print("info:", _e, flush=True)
 print("\nDONE ->", out)

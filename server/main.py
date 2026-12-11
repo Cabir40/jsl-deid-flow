@@ -502,11 +502,15 @@ def training_report(name: str):
             if len(cells) == 6 and cells[0] not in ("label", "---"):
                 report.append(dict(zip(["label", "support", "found", "r", "p", "f1"], cells)))
     model = out / "model"
+    lastd = C.place(c, "bert", f"{P.get('output')}_last", make=False)        # the last epoch's model (older jobs: none)
+    lmeta = _json.loads((lastd / "train_meta.json").read_text()) if (lastd / "train_meta.json").exists() else None
+    last = {"name": lastd.name, "path": str(lastd / "model"), "ready": (lastd / "model" / "config.json").exists(),
+            "epoch": (lmeta or {}).get("last_epoch"), "dev_f1": (lmeta or {}).get("last_dev_tok_f1")} if lmeta else None
     ents = sorted({l[2:] for l in (meta or {}).get("labels", []) if l != "O"})
     lm = _json.loads((job / "data" / "label_map.json").read_text()) if (job / "data" / "label_map.json").exists() else None
     return {"output": P.get("output"), "dir": str(out), "evals": evals, "loss": loss, "train": train, "meta": meta,
             "report": report, "eval_files": [x["name"] if isinstance(x, dict) else x for x in P.get("eval") or []],
-            "label_map": lm,
+            "label_map": lm, "last": last,
             "model": {"path": str(model), "ready": (model / "config.json").exists(),
                       "size_mb": round(sum(f.stat().st_size for f in model.glob("*") if f.is_file()) / 2**20) if model.exists() else 0,
                       "entities": ents, "new_labels": sorted({l[2:] for l in (meta or {}).get("new_labels", []) if l != "O"})}}

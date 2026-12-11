@@ -24,7 +24,7 @@ import { fmtDur, fmtTime, uid, usePoll } from "../util";
 type Mode = "monitor" | "edit";
 interface FlowCtxT {
   defs: Record<string, FlowNode>; derived: Record<string, Derived>; mode: Mode; sel: string | null; cfg: Config | null;
-  missing: (id: string) => string[]; producer: Record<string, string>; askDelete: (id: string) => void; duplicate: (id: string) => void;
+  missing: (id: string) => string[]; producer: Record<string, string>; askDelete: (id: string) => void; duplicate: (id: string, force?: boolean) => void;
 }
 const FlowCtx = createContext<FlowCtxT>(null as any);
 
@@ -94,6 +94,24 @@ function DataNode({ id }: NodeProps) {
 }
 const nodeTypes = { stage: StageNode, data: DataNode };
 const MINI: Record<string, string> = { notes: "#5aa9f2", preannotation: "#5aa9f2", conll: "#f0884a", pipeline: "#41c9b4", base_pipeline: "#41c9b4", bert: "#41c9b4", ner: "#41c9b4", pretrained: "#a78bfa", rule_based: "#e3b341" };
+
+/** stage ids in run order (same rule as server/flows.py order): a stage after the stages that make its inputs; of those that can
+ *  run, the lowest "order", then left / top in the drawing */
+function runOrder(defs: Record<string, FlowNode>, edges: { source: string; target: string }[], pos: Record<string, { x: number; y: number }>): string[] {
+  const st = Object.values(defs).filter((d) => d.type === "stage").map((d) => d.id);
+  const makes: Record<string, string> = {}, deps: Record<string, Set<string>> = Object.fromEntries(st.map((s) => [s, new Set<string>()]));
+  edges.forEach((e) => { if (defs[e.source]?.type === "stage") makes[e.target] = e.source; });
+  edges.forEach((e) => { if (deps[e.target] && makes[e.source]) deps[e.target].add(makes[e.source]); });
+  const rank = (s: string) => [defs[s].order ?? 1e9, pos[s]?.x ?? 0, pos[s]?.y ?? 0];
+  const cmp = (a: string, b: string) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+  const done = new Set<string>(), out: string[] = [];
+  while (out.length < st.length) {
+    const ready = st.filter((s) => !done.has(s) && [...deps[s]].every((d) => done.has(d))).sort(cmp);
+    if (!ready.length) { out.push(...st.filter((s) => !done.has(s)).sort(cmp)); break; }
+    out.push(ready[0]); done.add(ready[0]);
+  }
+  return out;
+}
 
 /** every node reachable from `from` along the edges (its outputs, and everything made from them) */
 function downstream(from: string, edges: { source: string; target: string }[]): Set<string> {
@@ -521,9 +539,9 @@ function FlowEditor({ edit }: { edit: boolean }) {
   /** a copy of a box. Data / model: another box of the same item (to feed more stages without long lines), made by the same stage
    *  if a stage makes it. Stage: its settings and its inputs (with their roles), a name of its own, and its own output names
    *  (<save as>_copy, _copy2 ...: two stages never write the same file); its outputs are new boxes */
-  const duplicate = (id: string) => {
+  const duplicate = (id: string, force = false) => {           // force: from the stage list (it switches to Edit as well)
     const cur = S.current, n = cur.defs[id], pos = cur.nodes.find((x) => x.id === id)?.position;
-    if (!n || !pos || mode !== "edit") return;
+    if (!n || !pos || (mode !== "edit" && !force)) return;
     pushHist();
     const nd: Record<string, FlowNode> = {}, nn: Node[] = [], ne: Edge[] = [], nid = uid(n.type === "stage" ? "s" : "d");
     if (n.type === "data") {
@@ -560,6 +578,15 @@ function FlowEditor({ edit }: { edit: boolean }) {
     }
     setDefs((d) => ({ ...d, ...nd })); setNodes((x) => [...x, ...nn]); setEdges((x) => [...x, ...ne]);
     setSel(nid); setDirty(true);
+  };
+  /** the stage list's ▲ ▼: ids in the wanted order -> each stage's "order"; a stage still runs after the stages that make its inputs */
+  const reorder = (ids: string[], moved: string) => {
+    pushHist();
+    setDefs((ds) => { const n = { ...ds }; ids.forEach((id, i) => { n[id] = { ...n[id], order: i }; }); return n; });
+    setDirty(true);
+    const pos = Object.fromEntries(S.current.nodes.map((x) => [x.id, x.position]));
+    const after = runOrder(Object.fromEntries(Object.entries(S.current.defs).map(([k, v]) => [k, ids.includes(k) ? { ...v, order: ids.indexOf(k) } : v])), S.current.edges, pos);
+    if (after.indexOf(moved) !== ids.indexOf(moved)) toast(`${S.current.defs[moved]?.name} needs another stage's output: it runs after that stage`, "err");
   };
   const autoLayout = () => {
     pushHist();
@@ -744,7 +771,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
         </div>
         <Inspector name={name} sel={sel} mode={mode} defs={defs} edges={edges} derived={derived} plan={plan} runner={runner} savedAt={savedAt} dirty={dirty}
           fx={fx} setSel={setSel} setMode={setMode} updateDef={updateDef} setRole={setRole} disconnect={disconnect}
-          runStage={runStage} stopJob={stopJob} showYaml={showYaml} addInput={addInput} setStages={setStages} connectInput={connectInput} moveMap={moveMap}
+          runStage={runStage} stopJob={stopJob} showYaml={showYaml} reorder={reorder} positions={Object.fromEntries(nodes.map((x) => [x.id, x.position]))} addInput={addInput} setStages={setStages} connectInput={connectInput} moveMap={moveMap}
           save={save} reloadFlow={() => api.flow(name).then((v) => { preSig.current = {}; applyView(v); }).catch((e) => toast(e.message, "err"))} />
       </div>
       {modal}
@@ -758,6 +785,7 @@ interface InspProps {
   runner: string | null; savedAt: number; dirty: boolean; fx: FlowCtxT; setSel: (s: string | null) => void; setMode: (m: Mode) => void;
   updateDef: (id: string, p: Partial<FlowNode>, tag?: string) => void; setRole: (edgeId: string, role: string) => void; disconnect: (edgeId: string) => void;
   runStage: (id: string) => void; stopJob: (job: string) => void; showYaml: () => void;
+  reorder: (ids: string[], moved: string) => void; positions: Record<string, { x: number; y: number }>;
   setStages: (id: string, stages: PStage[]) => void;
   addInput: (kind: string, stageId: string, role?: string | null, item?: { ref: string; source: "config" | "app" }) => void; connectInput: (dataId: string, stageId: string, role?: string | null) => void;
   moveMap: (dataId: string) => void; reloadFlow: () => void; save: () => void;
@@ -918,18 +946,46 @@ function StageReport({ stage, job, status }: { stage: string; job: string; statu
 function Inspector(p: InspProps) {
   const { cfg, cat, go } = useApp();
   const [viewing, setViewing] = useState<{ kind: string; ref: string; source: string } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; at: number | null } | null>(null);   // the stage list: a row dragged to a new place
   const { sel, defs, mode, derived, fx } = p;
   const edit = mode === "edit";
   if (!sel || !defs[sel]) {
-    const stages = Object.values(defs).filter((d) => d.type === "stage");
+    const ids = runOrder(defs, p.edges, p.positions), stages = ids.map((id) => defs[id]);
+    const move = (i: number, d: number) => { const v = [...ids]; [v[i], v[i + d]] = [v[i + d], v[i]]; p.reorder(v, ids[i]); };
+    const drop = () => {                                       // the dragged stage goes before row `at` (at = length: last)
+      if (!drag || drag.at === null) return setDrag(null);
+      const from = ids.indexOf(drag.id), v = ids.filter((x) => x !== drag.id);
+      v.splice(drag.at > from ? drag.at - 1 : drag.at, 0, drag.id);
+      setDrag(null);
+      if (v.join() !== ids.join()) p.reorder(v, drag.id);
+    };
     return (
       <aside className="insp">
         <header><div className="kind">flow</div><h2>{p.name}.yaml</h2>
           <div className="st">{stages.length} stages · saved {fmtTime(p.savedAt)}{p.dirty && <span className="y"> · unsaved changes</span>}</div></header>
         <div className="insp-top"><SaveEdit p={p} /></div>
-        <div className="sec"><h4>stages</h4>
-          {stages.map((s) => { const st = stageStatus(fx, s.id); return (
-            <div key={s.id} className="inrow click" onClick={() => p.setSel(s.id)}><span className="nm">{s.name}</span><span style={{ marginLeft: "auto" }}><Pill status={st} /></span></div>); })}
+        <div className="sec"><h4>stages · in run order</h4>
+          {stages.map((s, i) => { const st = stageStatus(fx, s.id); return (
+            <div key={s.id} className={`inrow click drow ${drag?.id === s.id ? "dragging" : ""} ${drag && drag.at === i ? "dropbefore" : ""} ${drag && drag.at === stages.length && i === stages.length - 1 ? "dropafter" : ""}`}
+              draggable title="drag to change the run order" onClick={() => p.setSel(s.id)}
+              onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", s.id); setDrag({ id: s.id, at: null }); }}
+              onDragOver={(e) => { if (!drag) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); const at = e.clientY < r.top + r.height / 2 ? i : i + 1; if (at !== drag.at) setDrag({ ...drag, at }); }}
+              onDrop={(e) => { e.preventDefault(); drop(); }} onDragEnd={() => setDrag(null)}>
+              <span className="dim mono" style={{ width: 18 }}>{i + 1}</span>
+              <span style={{ display: "flex", flex: "none", gap: 0 }} onClick={(e) => e.stopPropagation()}>
+                <button className="jdel mv" disabled={i === 0} title="run it earlier" aria-label={`move ${s.name} up`} onClick={() => move(i, -1)}>▲</button>
+                <button className="jdel mv" disabled={i === stages.length - 1} title="run it later" aria-label={`move ${s.name} down`} onClick={() => move(i, 1)}>▼</button></span>
+              <span className="nm">{s.name}</span>
+              <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 2, flex: "none" }} onClick={(e) => e.stopPropagation()}>
+                {st === "run" && derived[s.id]?.job
+                  ? <button className="jdel stopb" title="stop its job" aria-label={`stop ${s.name}`} onClick={() => p.stopJob(derived[s.id].job!)}>■</button>
+                  : <button className="jdel go" disabled={st === "soon" || !!fx.missing(s.id).length || p.dirty || !!p.runner} aria-label={`start ${s.name}`}
+                      title={p.dirty ? "save the flow first" : fx.missing(s.id).length ? `needs input: ${fx.missing(s.id).join("; ")}` : p.runner ? "the whole flow is running" : st === "done" || st === "failed" || st === "stopped" ? "run it again" : "run this stage"}
+                      onClick={() => p.runStage(s.id)}>▶</button>}
+                <button className="jdel mv" title="duplicate it (opens Edit): the same settings and inputs, its own name and outputs" aria-label={`duplicate ${s.name}`} onClick={() => { p.setMode("edit"); fx.duplicate(s.id, true); }}>⧉</button>
+                <button className="jdel mv" title="edit its settings" aria-label={`edit ${s.name}`} onClick={() => { p.setMode("edit"); p.setSel(s.id); }}>✎</button>
+                <Pill status={st} /></span></div>); })}
+          {stages.length > 1 && <div className="note">drag a stage, or ▲ ▼: the order ▶ Run flow takes them in (Save to keep it); a stage always runs after the stages that make its inputs · ▶ / ■ start / stop one stage · ⧉ duplicate · ✎ edit</div>}
           {!stages.length && <div className="note">no stages yet: switch to ✎ Edit and add one</div>}
         </div>
         <div className="sec"><h4>▶ run flow would</h4>

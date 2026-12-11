@@ -282,6 +282,7 @@ def main():
     ap.add_argument("--seed", type=int, default=13)
     ap.add_argument("--device", default=None)
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = every vCPU, os.cpu_count())")
+    ap.add_argument("--keep-last", default=None, help="also save the last epoch's model (--out keeps the best epoch's) in this folder")
     a = ap.parse_args()
 
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
@@ -358,15 +359,36 @@ def main():
     trainer.train()
     print(f"trained in {(time.time() - t0) / 60:.1f} min; best dev tok_f1={trainer.state.best_metric}", flush=True)
     trainer.save_model(str(out / "model")); tok.save_pretrained(str(out / "model"))
+    evals = [(h.get("epoch"), h["eval_tok_f1"]) for h in trainer.state.log_history if "eval_tok_f1" in h]
+    best_ep = next((e for e, f in evals if f == trainer.state.best_metric), None)
+    last_ep, last_f1 = evals[-1] if evals else (None, None)
+    meta = {"base": a.base, "train": a.train, "replay": a.replay, "replay_docs": len(replay), "train_docs": len(train),
+            "labels": labels, "new_labels": new, "epochs": a.epochs, "lr": a.lr, "bs": a.bs, "max_len": a.max_len,
+            "train_overlap": a.train_overlap, "train_windows": len(tr), "best_dev_tok_f1": trainer.state.best_metric,
+            "best_epoch": best_ep, "last_epoch": last_ep, "last_dev_tok_f1": last_f1, "dev_tok_f1_per_epoch": evals}
+    last_dir = None
+    if a.keep_last:                                          # the last epoch's checkpoint (the Trainer always keeps the latest and the best)
+        ck = sorted((out / "checkpoints").glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
+        if ck:
+            last_dir = Path(a.keep_last) / "model"
+            shutil.rmtree(last_dir, ignore_errors=True)
+            AutoModelForTokenClassification.from_pretrained(str(ck[-1])).save_pretrained(str(last_dir))
+            tok.save_pretrained(str(last_dir))
+            (Path(a.keep_last) / "train_meta.json").write_text(json.dumps({**meta, "kept": "last epoch", "best_dev_tok_f1": last_f1,
+                                                                            "best_model": str(out / "model")}, indent=2))
+            meta["last_model"] = str(last_dir)
+            print(f"last epoch ({last_ep:g}, dev tok_f1={last_f1:.4f}) saved {last_dir}; the best epoch ({best_ep}) is in {out / 'model'}"
+                  if last_ep is not None and last_f1 is not None else f"last epoch saved {last_dir}", flush=True)
     shutil.rmtree(out / "checkpoints", ignore_errors=True)
-    (out / "train_meta.json").write_text(json.dumps({
-        "base": a.base, "train": a.train, "replay": a.replay, "replay_docs": len(replay), "train_docs": len(train),
-        "labels": labels, "new_labels": new, "epochs": a.epochs, "lr": a.lr, "bs": a.bs, "max_len": a.max_len,
-        "train_overlap": a.train_overlap, "train_windows": len(tr), "best_dev_tok_f1": trainer.state.best_metric}, indent=2))
+    (out / "train_meta.json").write_text(json.dumps({**meta, "kept": "best epoch"}, indent=2))
     if evald:
         rep = eval_report(trainer.model.to(dev), tok, evald, n_sub, a.max_len, dev)
         (out / "eval_report.md").write_text(rep + "\n")
         print(rep)
+        if last_dir:
+            rep = eval_report(AutoModelForTokenClassification.from_pretrained(str(last_dir)).to(dev), tok, evald, n_sub, a.max_len, dev)
+            (Path(a.keep_last) / "eval_report.md").write_text(rep + "\n")
+            print("\nthe last epoch's model:\n" + rep)
     print(f"saved {out / 'model'}  (use: python predict_phi.py --model-dir {out / 'model'} ...)")
 
 

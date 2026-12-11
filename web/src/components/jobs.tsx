@@ -391,7 +391,8 @@ export function TrainingResults({ job, running }: { job: string; running: boolea
           <header><span className="t">Model</span><span className="m">{r.model.ready ? `${r.model.size_mb} MB · ready` : running ? "being trained" : "not saved"}</span></header>
           <div className="body">
             <div className="kv">
-              <span>saved as</span><span>{r.output}</span><span>folder</span><span>{r.model.path}</span>
+              <span>saved as</span><span>{r.output}{m?.best_epoch != null && <span className="dim"> · the best epoch ({f(m.best_epoch, 2)}, dev tok F1 {f(m.best_dev_tok_f1)})</span>}</span><span>folder</span><span>{r.model.path}</span>
+              {r.last?.ready && <><span>last epoch</span><span><b>{r.last.name}</b><span className="dim"> · epoch {f(r.last.epoch, 2)}, dev tok F1 {f(r.last.dev_f1)}{r.last.epoch === m?.best_epoch ? " · the same epoch as the best" : ""} · its own ModernBERT model</span></span></>}
               {m && <><span>base</span><span>{m.base}</span><span>train data</span><span>{(m.train || []).join(", ")}</span>
                 <span>epochs · lr · batch</span><span>{m.epochs} · {m.lr} · {m.bs}</span></>}
             </div>

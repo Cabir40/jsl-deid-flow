@@ -94,12 +94,15 @@ export interface TrainingReport {
   loss: [number, number][]; train: { runtime_s?: number; train_loss?: number; steps?: number }; meta: any;
   report: { label: string; support: string; found: string; r: string; p: string; f1: string }[]; eval_files: string[];
   model: { path: string; ready: boolean; size_mb: number; entities: string[]; new_labels: string[] };
+  /** the last epoch's model, saved as its own ModernBERT model <output>_last (the output keeps the best epoch) */
+  last: { name: string; path: string; ready: boolean; epoch: number | null; dev_f1: number | null } | null;
   label_map: { map: Record<string, string>; files: { role: string; file: string; tags_changed: number; labels: Record<string, number> }[];
     model?: { labels_before: number; labels_after: number; merged: Record<string, string[]>; renamed: Record<string, string>; dropped: string[] } | null } | null;
 }
 export interface Library { home: string; kinds: Record<string, { label: string; hint: string }>; items: LibItem[] }
 export interface System { host: string; cpus: number; cpu_pct: number; ram_used_gb: number; ram_total_gb: number; hist: [number, number, number][]; time: number }
-export interface FlowNode { id: string; x: number; y: number; type: "data" | "stage"; kind?: string; source?: "config" | "app"; ref?: string; stage?: string; name?: string; params?: Record<string, any>; label_map?: Record<string, string> }
+export interface FlowNode { id: string; x: number; y: number; type: "data" | "stage"; kind?: string; source?: "config" | "app"; ref?: string; stage?: string; name?: string; params?: Record<string, any>; label_map?: Record<string, string>;
+  /** a stage's place in the run order (the stage list's ▲ ▼) */ order?: number }
 export interface FlowEdge { from: string; to: string; role?: string }
 export interface Derived {
   status?: string; job?: string; progress?: Progress | null; result?: string | null; error?: string | null; duration?: number; runs?: number;

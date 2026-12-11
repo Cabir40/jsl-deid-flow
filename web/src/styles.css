@@ -437,3 +437,8 @@ table.jobs th, table.jobs td { padding-left: 8px; padding-right: 8px; } table.jo
 .form .field.parts { grid-column: span 2; min-width: 330px; } .partsin table { width: auto; margin: 4px 0; } .partsin td, .partsin th { padding: 2px 6px 2px 0; border: 0; }
 .partsin td:first-child .in { width: 120px; } .partsin td:nth-child(2) .in { width: 70px; } .partsin .presets { display: flex; flex-wrap: wrap; gap: 4px; } .partsin .foot { display: flex; gap: 10px; align-items: center; font: 11.5px var(--mono); }
 .in.badin { border-color: var(--red); } .jdel:disabled { opacity: .25; cursor: default; }
+.jdel.mv:hover:not(:disabled) { color: var(--blue); }
+.jdel.go { color: var(--green); } .jdel.go:hover:not(:disabled) { background: #12301f; color: var(--green); } .jdel.stopb { color: var(--red); } .jdel.stopb:hover { background: #3b1715; }
+.inrow > span.nm { min-width: 0; flex: 1; }
+.inrow .jdel { width: 26px; height: 26px; padding: 0; font-size: 15px; line-height: 1; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; } .inrow .jdel.mv:hover:not(:disabled) { background: #17283b; } .inrow .jdel.go { font-size: 14px; } .inrow .jdel.stopb { font-size: 13px; }
+.inrow.drow { cursor: grab; position: relative; } .inrow.drow.dragging { opacity: .4; } .inrow.dropbefore::before, .inrow.dropafter::after { content: ''; position: absolute; left: 0; right: 0; height: 2px; background: var(--blue); border-radius: 1px; } .inrow.dropbefore::before { top: -5px; } .inrow.dropafter::after { bottom: -5px; }

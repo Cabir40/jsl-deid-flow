@@ -106,7 +106,8 @@ def validate(flow: dict) -> dict:
             if n.get("stage") not in S.SPECS and n.get("stage") not in S.COMING:
                 raise ValueError(f"{nid}: unknown stage {n.get('stage')!r}")
             nodes.append({**base, "type": "stage", "stage": n["stage"], "name": str(n.get("name") or n["stage"]),
-                          "params": dict(n.get("params") or {})})
+                          "params": dict(n.get("params") or {}),
+                          **({"order": int(n["order"])} if isinstance(n.get("order"), (int, float)) else {})})
         else:
             raise ValueError(f"{nid}: type must be data or stage")
     edges, seen = [], set()
@@ -212,7 +213,8 @@ def derive(cfg: dict, flow: dict, state: dict) -> dict:
 
 
 def order(flow: dict) -> list[str]:
-    """stage ids in run order (a stage after the stages that make its inputs)"""
+    """stage ids in run order: a stage after the stages that make its inputs; of the stages that can run, the one with the lowest
+    "order" (set in the stage list), then the one further left / higher in the drawing"""
     nodes = {n["id"]: n for n in flow["nodes"]}
     deps = {nid: set() for nid, n in nodes.items() if n["type"] == "stage"}
     makes = {e["to"]: e["from"] for e in flow["edges"] if nodes.get(e["from"], {}).get("type") == "stage"}
@@ -221,9 +223,10 @@ def order(flow: dict) -> list[str]:
             deps[e["to"]].add(makes[e["from"]])
     done, out = set(), []
     while len(out) < len(deps):
-        ready = sorted((s for s in deps if s not in done and deps[s] <= done), key=lambda s: (nodes[s]["x"], nodes[s]["y"]))
+        rank = lambda s: (nodes[s].get("order", 10**9), nodes[s]["x"], nodes[s]["y"])   # noqa: E731
+        ready = sorted((s for s in deps if s not in done and deps[s] <= done), key=rank)
         if not ready:                                   # a cycle: the rest in position order
-            out += sorted((s for s in deps if s not in done), key=lambda s: (nodes[s]["x"], nodes[s]["y"]))
+            out += sorted((s for s in deps if s not in done), key=rank)
             break
         out.append(ready[0]); done.add(ready[0])
     return out

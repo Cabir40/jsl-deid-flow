@@ -48,8 +48,8 @@ function PartsIn({ value, onChange }: { value: SplitPart[]; onChange: (v: SplitP
           <tr key={i}><td><input className={`in ${bad(i) ? "badin" : ""}`} value={x.name} aria-label={`part ${i + 1} name`} onChange={(e) => set(i, { name: e.target.value })} /></td>
             <td><input className={`in ${!(Number(x.pct) > 0) ? "badin" : ""}`} inputMode="decimal" value={x.pct} aria-label={`part ${i + 1} %`}
               onChange={(e) => { const s = e.target.value; set(i, { pct: s === "" || /\.$/.test(s) || isNaN(Number(s)) ? s : Number(s) }); }} /></td>
-            <td className="nw"><button type="button" className="jdel" disabled={i === 0} title="up" onClick={() => move(i, -1)}>▲</button>
-              <button type="button" className="jdel" disabled={i === value.length - 1} title="down" onClick={() => move(i, 1)}>▼</button>
+            <td className="nw"><button type="button" className="jdel mv" disabled={i === 0} title="up" onClick={() => move(i, -1)}>▲</button>
+              <button type="button" className="jdel mv" disabled={i === value.length - 1} title="down" onClick={() => move(i, 1)}>▼</button>
               <button type="button" className="jdel" disabled={value.length <= 2} title="remove this part" onClick={() => onChange(value.filter((_, j) => j !== i))}>✕</button></td></tr>))}</tbody></table>
       <div className="foot"><button type="button" className="btn small" disabled={value.length >= 20} onClick={() => onChange([...value, { name: next, pct: Math.max(0, +(100 - total).toFixed(2)) || 10 }])}>+ add part</button>
         <span className={Math.abs(total - 100) < 0.01 ? "g" : "r"}>total {total}%{Math.abs(total - 100) < 0.01 ? " ✓" : " · must be 100"}</span>
