@@ -1,5 +1,5 @@
 import * as S2 from "../stages";
-import {
+import { useUpdateNodeInternals,
   Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow,
   type Connection, type Edge, type Node, type NodeProps,
 } from "@xyflow/react";
@@ -36,9 +36,17 @@ function stageStatus(fx: FlowCtxT, id: string): string {
   return fx.missing(id).length ? "new" : "notrun";
 }
 
+/** a box's dots can appear after it was first drawn (the stage list arrives later, a box's kind changes): xyflow keeps the dots it
+ *  measured first, so a line to a new dot would not be drawn; tell it to measure them again */
+function useDotsChanged(id: string, key: string) {
+  const update = useUpdateNodeInternals();
+  useEffect(() => { update(id); }, [id, key, update]);
+}
+
 function StageNode({ id }: NodeProps) {
   const fx = useContext(FlowCtx);
   const def = fx.defs[id];
+  useDotsChanged(id, `${!!def}:${!!(def && (fx.cfg?.stages[def.stage!]?.out || def.stage === "split_data"))}`);
   if (!def) return null;
   const d = fx.derived[id] || {};
   const status = stageStatus(fx, id);
@@ -74,6 +82,7 @@ function StageNode({ id }: NodeProps) {
 function DataNode({ id }: NodeProps) {
   const fx = useContext(FlowCtx);
   const def = fx.defs[id];
+  useDotsChanged(id, `${!!def}:${def?.kind}`);
   if (!def) return null;
   const d = fx.derived[id];
   const made = fx.producer[id];
