@@ -309,7 +309,7 @@ def template(cfg: dict) -> dict:
         node("notes", 400, 200, type="data", kind="notes", source="config", ref=notes),
         node("pre", 590, 140, type="stage", stage="prediction", name="Prediction",
              params={"split": "test_train", "test_size": float((cfg["data"].get("split") or {}).get("test_size") or 0.25),
-                     "batch_size": int(pa.get("batch_size") or 128), "output": p_out}),
+                     "output": p_out}),
         node("pre_test", 780, 200, type="data", kind="preannotation", source="app", ref=f"{p_out}_test"),
         node("pre_train", 780, 80, type="data", kind="preannotation", source="app", ref=f"{p_out}_train"),
         node("cf", 970, 60, type="stage", stage="code_filter", name="Code filter",

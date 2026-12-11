@@ -1,6 +1,8 @@
 """Prediction: datasets x pipelines -> its job params (mode eval: + the evaluation settings)"""
 from __future__ import annotations
 
+from deidflow import config as C
+
 NO_GROUND_TRUTH = "evaluation needs ground truth: notes have none, connect a CoNLL or a pre-annotation (or switch to prediction only)"
 
 
@@ -63,8 +65,8 @@ def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict,
                         **({"use": str(use[a["ref"]]).strip()} if LB.parse_use(use.get(a["ref"])) else {})}
                        for i, a in enumerate(data)],
           "split": split, "pipeline": LB.pipeline_ref(pips[0]), "output": out, "mode": "eval" if ev else "predict",
-          # batch size: no longer in the form; a stage that saved one keeps it (so a stopped run resumes), else config
-          "batch_size": int(P.get("batch_size") or ((cfg.get("defaults") or {}).get("preannotation") or {}).get("batch_size") or 128)}
+          # batch size: config (auto = 2 x CPUs); a run that continues saved batches takes their size from them (run.py)
+          "batch_size": C.batch_size(cfg)}
     if multi:
         sp["pipelines"] = [LB.pipeline_ref(a) for a in pips]   # each one over each dataset, in this order
     if int(P.get("repartition") or 0) > 0:

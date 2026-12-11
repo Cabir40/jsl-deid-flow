@@ -148,6 +148,16 @@ def made_by(pk):
     return {"kind": pk["kind"], "name": pk["name"], "built": round(m.stat().st_mtime, 1) if m and m.is_dir() else None}
 
 
+def size_of(out_dir) -> int:
+    """the batch size of an output: a run that continues saved batches cuts the notes as they were cut (the first saved batch's
+    rows), whatever the batch size is now; else the job's (0: no batches, every note at once)"""
+    files = sorted(Path(out_dir).glob("batch_*.snappy.parquet")) if EXISTING != "replace" else []
+    if files and files[0].name == "batch_000.snappy.parquet":
+        import pyarrow.parquet as pq
+        return pq.ParquetFile(files[0]).metadata.num_rows or batch_size
+    return batch_size
+
+
 def saved_batches(out_dir, selected_df, pk):
     """-> ({batch: rows} of the saved batches, a problem or None): each saved batch must hold the same notes (ids and texts) as now, made
     by the same build of the same pipeline: else an evaluation would score old predictions as this pipeline's"""
@@ -160,10 +170,11 @@ def saved_batches(out_dir, selected_df, pk):
     elif files and now["built"] and min(f.stat().st_mtime for f in files) < now["built"]:      # an output from before _source.json
         return {}, f"its saved batches are older than the build of {now['name']}"
     ids = lambda d: sorted(zip(d["doc_id"].astype(str), d["text"].fillna("").astype(str).map(hash)))   # noqa: E731
+    bs = size_of(out_dir) or len(selected_df)
     for f in files:
         k = int(re.match(r"batch_(\d+)\.", f.name)[1])
         saved = pd.read_parquet(f, columns=["doc_id", "text"])
-        if ids(saved) != ids(selected_df.iloc[k * batch_size:(k + 1) * batch_size]):
+        if ids(saved) != ids(selected_df.iloc[k * bs:(k + 1) * bs]):
             bad.append(f.name)
         done[k] = len(saved)
     return done, (f"{len(bad)} of its {len(done)} saved batches hold other notes than now ({', '.join(bad[:3])}"
@@ -238,18 +249,21 @@ def run_part(label, part_df, out_name, model, pk):
     assert not list(out_dir.glob("part-*")), f"{out_dir} has an output of another run: use another output name"
     out_dir.mkdir(parents=True, exist_ok=True)
     keep = [c for c in COLS if c in selected_df.columns]
-    n_batches = (len(selected_df) + batch_size - 1) // batch_size
+    bs = size_of(out_dir) or len(selected_df)                     # 0: one batch, every note at once
+    if batch_size and bs != batch_size:
+        print(f"its saved batches have {bs} notes each: the rest is cut the same way (not {batch_size})", flush=True)
+    n_batches = (len(selected_df) + bs - 1) // bs
     done, bad = saved_batches(out_dir, selected_df, pk)          # checked before Spark started; again, to be safe
     if bad:
         raise SystemExit(f"Error: {out_name}: {bad}. Run again and choose 'Replace', or use another output name")
     save_json(out_dir / "_source.json", made_by(pk))
     todo = [b for b in range(n_batches) if b not in done]
-    print(f"{n_batches} batches of {batch_size} -> {out_dir}\n\talready done: {len(done)} batches"
+    print(f"{n_batches} batches of {bs} -> {out_dir}\n\talready done: {len(done)} batches"
           + (f" | starting with batch {todo[0]}" if todo else " | nothing left to do"), flush=True)
     times = []
     for b in todo:
         t0 = time.time()
-        batch_df = selected_df.iloc[b * batch_size:(b + 1) * batch_size][keep]
+        batch_df = selected_df.iloc[b * bs:(b + 1) * bs][keep]
         batch_df = batch_df.fillna({c: "" for c in batch_df.select_dtypes("object").columns})
         sdf = spark.createDataFrame(batch_df).repartition(min(repartition_num, len(batch_df)))
         res = model.transform(sdf)

@@ -38,7 +38,7 @@ const SETTINGS: { title: string; note?: string; fields: F[] }[] = [
 const DEFAULTS: { title: string; fields: F[] }[] = [
   { title: "Prediction form", fields: [
     { path: ["defaults", "preannotation", "pipeline"], label: "pipeline", type: "text" },
-    { path: ["defaults", "preannotation", "batch_size"], label: "batch size", type: "int" },
+    { path: ["defaults", "preannotation", "batch_size"], label: "batch size", type: "auto", ph: "auto", help: "notes per batch, each saved at once; auto = 2 × CPUs (a batch smaller than the CPUs leaves CPUs idle); 0 = no batches: every note at once (nothing is saved until all are done)" },
     { path: ["defaults", "preannotation", "sample_n"], label: "notes (0 = all)", type: "int" },
   ] },
   { title: "Audit form", fields: [

@@ -140,6 +140,14 @@ def onnx_threads(cfg: dict) -> str:
     return str(max(1, (os.cpu_count() or 2) // 2)) if v == "auto" else v
 
 
+def batch_size(cfg: dict) -> int:
+    """notes per Prediction batch (config defaults.preannotation.batch_size): auto = 2 x CPUs, so one batch keeps every CPU busy
+    (a batch is cut into at most that many Spark partitions, one note at least each); 0 = no batches: every note at once"""
+    v = (cfg.get("defaults") or {}).get("preannotation", {}) or {}
+    v = str(v.get("batch_size") if v.get("batch_size") is not None else "auto").strip()
+    return int(v) if v.isdigit() else 2 * (os.cpu_count() or 2)
+
+
 def repartition(cfg: dict) -> int:
     v = str(cfg.get("spark", {}).get("repartition", "auto"))
     return 2 * (os.cpu_count() or 2) if v in ("auto", "0", "None", "") else int(v)

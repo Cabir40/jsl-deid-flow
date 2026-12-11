@@ -23,7 +23,7 @@ NOISE = re.compile(r"^\[progress\]|\d+%\||it/s\]|s/it\]|^\s*(\x1b)?\[A\s*$|^Load
 
 # never hidden, even when they look like noise: why Spark could not start (its jar download, Java)
 KEEP = re.compile(r"UNRESOLVED|unresolved dependency|Server access error|PKIX|SSLHandshake|certificat|Connection (refused|timed out)|"
-                  r"UnknownHost|JAVA_HOME|java: (command )?not found|Exception in thread", re.I)
+                  r"UnknownHost|JAVA_HOME|java: (command )?not found|Exception in thread|^\tbatch \d+: |^\talready done:", re.I)
 
 
 def start(cfg: dict, step: str, params: dict, label: str = "") -> Path:
