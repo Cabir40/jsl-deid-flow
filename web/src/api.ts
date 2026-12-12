@@ -30,7 +30,7 @@ export interface AppVersion { git: boolean; docker?: boolean; why?: string; bran
 /** the De-identification page (server/deidsetup.py) */
 export interface DeidTableInfo {
   updated: number;
-  tables: Record<string, { columns?: number | null; rows?: number | null; bytes?: number | null; error?: string }>;
+  tables: Record<string, { columns?: number | null; source_only?: string[]; mapping_only?: string[]; rows?: number | null; bytes?: number | null; error?: string }>;
 }
 export interface DeidEnv { name: string; method: string; python: string; java_home: string; jsl_version: string; public_version: string; built: number; job: string; ok: boolean; exists: boolean }
 export interface DeidMapSummary { tables: number; columns: number; actions: Record<string, number>; free_text_tables: string[]; unknown: Record<string, string[]> }

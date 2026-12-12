@@ -318,7 +318,15 @@ def table_info(name: str, conn: str, env_name: str) -> dict:
         raise ValueError("Table info timed out after 120 seconds. Check the source and retry.") from None
     if proc.returncode:
         raise ValueError("Unable to read table info. Test the connection and check metadata access in the selected environment.")
-    return {"tables": json.loads(proc.stdout.strip().splitlines()[-1]), "updated": time.time()}
+    tables = json.loads(proc.stdout.strip().splitlines()[-1])
+    for table, stats in tables.items():
+        names = stats.pop("names", None)
+        if names is None:
+            continue
+        mapped = set(mapping["tables"][table])
+        actual = set(names)
+        stats.update(columns=len(names), source_only=sorted(actual - mapped), mapping_only=sorted(mapped - actual))
+    return {"tables": tables, "updated": time.time()}
 
 
 def check_mapping(name: str, conn: str, env_name: str) -> dict:

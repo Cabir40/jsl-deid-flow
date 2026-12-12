@@ -7,17 +7,17 @@ from pathlib import Path
 def snowflake_info(cur, database, schema):
     db = '"' + database.replace('"', '""') + '"'
     cur.execute(f"""
-        SELECT t.TABLE_NAME, c.N_COLS, t.ROW_COUNT, t.BYTES
+        SELECT t.TABLE_NAME, c.COL_NAMES, t.ROW_COUNT, t.BYTES
         FROM {db}.INFORMATION_SCHEMA.TABLES t
         LEFT JOIN (
-            SELECT TABLE_SCHEMA, TABLE_NAME, COUNT(*) AS N_COLS
+            SELECT TABLE_SCHEMA, TABLE_NAME, TO_JSON(ARRAY_AGG(COLUMN_NAME)) AS COL_NAMES
             FROM {db}.INFORMATION_SCHEMA.COLUMNS
             WHERE TABLE_SCHEMA = %s
             GROUP BY TABLE_SCHEMA, TABLE_NAME
         ) c ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
         WHERE t.TABLE_SCHEMA = %s
     """, (schema, schema))
-    return {name: {"columns": cols, "rows": rows, "bytes": size}
+    return {name: {"names": json.loads(cols) if cols is not None else None, "rows": rows, "bytes": size}
             for name, cols, rows, size in cur.fetchall()}
 
 
@@ -45,7 +45,7 @@ def local_info(root, tables):
                 columns.update(meta.schema.to_arrow_schema().names)
                 rows += meta.num_rows
                 size += file.stat().st_size
-            result[name] = {"columns": len(columns), "rows": rows, "bytes": size}
+            result[name] = {"names": sorted(columns), "rows": rows, "bytes": size}
         except (OSError, ValueError):
             result[name] = {"error": "Could not read all Parquet file metadata"}
     return result

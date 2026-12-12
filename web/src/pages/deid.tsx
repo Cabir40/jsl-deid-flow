@@ -383,6 +383,17 @@ export function DeidRunsPage() {
   return <div className="scroll"><div className="head"><h1>De-identification runs</h1><span className="sub">pick tables, run them; start more while others run</span></div><Runs st={st} /></div>;
 }
 
+function ColumnMatch({ stats }: { stats?: DeidTableInfo["tables"][string] }) {
+  if (!stats?.source_only || !stats.mapping_only) return <span className="dim">—</span>;
+  const { source_only, mapping_only } = stats;
+  if (!source_only.length && !mapping_only.length) return <span className="g">Match</span>;
+  return <details className="column-diff" onClick={(e) => e.stopPropagation()}>
+    <summary className="y">Mismatch</summary>
+    {source_only.length > 0 && <div>Only in source<div className="mono">{source_only.join(", ")}</div></div>}
+    {mapping_only.length > 0 && <div>Only in mapping<div className="mono">{mapping_only.join(", ")}</div></div>}
+  </details>;
+}
+
 function tableSize(bytes?: number | null) {
   if (bytes == null) return "—";
   if (bytes > 0 && bytes < 10000) return "<0.01 MB";
@@ -421,6 +432,12 @@ function Runs({ st }: { st: DeidState }) {
   }, [runs, f.mapping, tables.join()]);
   const picked: string[] = f.tables;
   const shown = tables.filter((t) => !q || t.toLowerCase().includes(q.toLowerCase()));
+  const visible = new Set(shown);
+  const selectedCount = picked.filter((t) => visible.has(t)).length;
+  const allShown = shown.length > 0 && selectedCount === shown.length;
+  const toggleShown = () => set("tables", allShown
+    ? picked.filter((t) => !visible.has(t))
+    : [...new Set([...picked, ...shown])]);
   const go = () => api.deidRun({ ...f, tables: picked }).then((r) => { toast(`started ${r.name} · ${picked.length} table(s)`, "ok"); set("tables", []); reloadJobs(); reloadRuns(); setSel(r.name); }).catch((e) => toast(e.message, "err"));
   const ready = f.env && f.source && f.mapping && picked.length;
   return <>
@@ -434,7 +451,6 @@ function Runs({ st }: { st: DeidState }) {
         {m && <div className="mt">
           <div className="row" style={{ gap: 10, alignItems: "center" }}><b style={{ fontSize: 12.5 }}>tables</b>
             <input className="in" style={{ width: 220 }} placeholder="find…" value={q} onChange={(e) => setQ(e.target.value)} />
-            <span className="link" onClick={() => set("tables", [...new Set([...picked, ...shown])])}>pick all shown</span><span className="link" onClick={() => set("tables", [])}>none</span>
             <span className="spacer" />
             {info && <span className="dim">Updated {fmtTime(info.updated)} · {available} of {tables.length} tables found</span>}
             <button className="btn" disabled={loadingInfo || !f.source || !st.envs.some((x) => x.name === f.env && x.exists)}
@@ -442,15 +458,22 @@ function Runs({ st }: { st: DeidState }) {
               {loadingInfo ? "Updating…" : "Update table info"}
             </button></div>
           <div style={{ maxHeight: 380, overflow: "auto" }} className="mt">
-            <table className="dt"><thead><tr><th /><th>table</th><th>mapped cols</th><th>source cols</th><th>rows</th>
+            <table className="dt run-tables"><thead><tr>
+              <th><label title="Select or clear all visible tables">
+                <input type="checkbox" disabled={!shown.length} checked={allShown} onChange={toggleShown}
+                  ref={(el) => { if (el) el.indeterminate = selectedCount > 0 && !allShown; }} />
+                Select all
+              </label></th>
+              <th>table</th><th>mapped cols</th><th>source cols</th><th>column names</th><th>rows</th>
               <th title="Snowflake metadata bytes or total local Parquet file size">size</th><th>de-identified</th><th>free text</th><th>last run</th></tr></thead>
               <tbody>{shown.map((t) => { const v = Object.values(m.tables[t] as Record<string, string>), on = picked.includes(t), l = last[t];
                 const stats = info?.tables[t];
                 const mismatch = stats?.columns != null && stats.columns !== v.length;
                 return <tr key={t} className={`click ${on ? "sel" : ""}`} onClick={() => set("tables", on ? picked.filter((x) => x !== t) : [...picked, t])}>
-                  <td><input type="checkbox" readOnly checked={on} /></td><td className="mono">{t}</td><td className="mono">{v.length}</td>
+                  <td><input type="checkbox" aria-label={`Select ${t}`} readOnly checked={on} /></td><td className="mono">{t}</td><td className="mono">{v.length}</td>
                   <td className={mismatch ? "mono y" : "mono"} title={mismatch ? "Source and mapping column counts differ" : stats?.error}>
                     {info && !stats ? "Unavailable" : stats?.error ? "Read error" : stats?.columns ?? "—"}</td>
+                  <td><ColumnMatch stats={stats} /></td>
                   <td className="mono">{stats?.rows?.toLocaleString() ?? "—"}</td>
                   <td className="mono nw" title={stats?.bytes == null ? undefined : `${stats.bytes.toLocaleString()} bytes`}>{tableSize(stats?.bytes)}</td>
                   <td className="mono">{v.filter((a) => a && a !== "free_text").length}</td>

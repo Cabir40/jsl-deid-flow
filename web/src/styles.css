@@ -445,6 +445,12 @@ table.jobs th, table.jobs td { padding-left: 8px; padding-right: 8px; } table.jo
 .maptbl { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 2px 18px; padding: 4px 2px; font-size: 12px; } .maptbl > div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dashed var(--line); padding: 2px 0; } .maptbl b { font: 500 11.5px var(--mono); }
 .tblpick { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 3px 12px; max-height: 260px; overflow: auto; margin-top: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
 .tblpick label { display: flex; align-items: center; gap: 7px; font-size: 12px; cursor: pointer; padding: 2px 4px; border-radius: 4px; } .tblpick label.on { background: #14223a; } .tblpick label .dim { margin-left: auto; font-size: 11px; }
+.run-tables th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.run-tables th label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.run-tables input[type=checkbox] { cursor: pointer; }
+.column-diff summary { cursor: pointer; font-weight: 600; }
+.column-diff > div { margin-top: 6px; width: 210px; cursor: text; }
+.column-diff .mono { overflow-wrap: anywhere; user-select: text; }
 .dsec { margin-bottom: 12px; } .dsec header .btn.small { margin-left: 4px; } table.dt td { padding-top: 6px; padding-bottom: 6px; } table.dt td.b { font-weight: 600; } td.r-acts { text-align: right; } td.r-acts .btn { margin-left: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
 .deid-page-head { justify-content: space-between; align-items: center; }
