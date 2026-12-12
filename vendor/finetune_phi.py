@@ -110,6 +110,17 @@ def pack(doc, n_sub, max_len):
     return out
 
 
+def unit_windows(doc, n_sub, max_len, unit, overlap=0):
+    """Keep sentences separate when requested, including during validation and final scoring."""
+    if unit == "sentence":
+        for sentence in doc:
+            yield from pack_overlap([sentence], n_sub, max_len, overlap)
+    elif overlap:
+        yield from pack_overlap(doc, n_sub, max_len, overlap)
+    else:
+        yield from pack(doc, n_sub, max_len)
+
+
 def windows(subs, budget, overlap=0, breaks=None):
     """Word-index windows [(start, end)) of <= `budget` subtokens each, consecutive windows sharing >= `overlap`
     subtokens (0 = disjoint greedy packing). `subs` = subtokens per word. With `breaks` (set of word indices that
@@ -275,12 +286,14 @@ def main():
     ap.add_argument("--bs", type=int, default=16)
     ap.add_argument("--grad-accum", type=int, default=1)
     ap.add_argument("--max-len", type=int, default=512)
+    ap.add_argument("--training-unit", choices=("sentence", "document"), default="document",
+                    help="use individual CoNLL sentences or pack sentences into document windows")
     ap.add_argument("--train-overlap", type=int, default=0,
                     help="subtokens shared by consecutive TRAINING windows of a long document (0 = disjoint)")
     ap.add_argument("--dev-frac", type=float, default=0.05)
     ap.add_argument("--seed", type=int, default=13)
     ap.add_argument("--device", default=None)
-    ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = every vCPU, os.cpu_count())")
+    ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = half the vCPUs)")
     ap.add_argument("--keep-last", default=None, help="also save the last epoch's model (--out keeps the best epoch's) in this folder")
     ap.add_argument("--save-best", action="store_true", help="save the best epoch instead of the latest")
     a = ap.parse_args()
@@ -293,7 +306,7 @@ def main():
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     dev = a.device or ("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     if dev == "cpu":       # explicit: torch starts with one thread per physical core even when OMP_NUM_THREADS is higher
-        torch.set_num_threads(a.threads or os.cpu_count() or 1)
+        torch.set_num_threads(a.threads or max(1, (os.cpu_count() or 1) // 2))
     lm = {}
     if a.label_map:
         lm = json.loads(Path(a.label_map).read_text()) if Path(a.label_map).exists() else json.loads(a.label_map)
@@ -319,11 +332,12 @@ def main():
 
     idx = list(range(len(docs))); random.shuffle(idx)
     n_dev = max(1, int(len(idx) * a.dev_frac))
-    trpack = (lambda d: pack_overlap(d, n_sub, a.max_len, a.train_overlap)) if a.train_overlap else \
-        (lambda d: pack(d, n_sub, a.max_len))
-    build = lambda ids, pk: [encode(tok, w, g, label2id, a.max_len) for i in ids for w, g in pk(docs[i])]  # noqa: E731
-    tr, dv = build(idx[n_dev:], trpack), build(idx[:n_dev], lambda d: pack(d, n_sub, a.max_len))
-    print(f"train windows={len(tr)} dev windows={len(dv)}", flush=True)
+    def build(ids, overlap=0):
+        return [encode(tok, w, g, label2id, a.max_len) for i in ids
+                for w, g in unit_windows(docs[i], n_sub, a.max_len, a.training_unit, overlap)]
+
+    tr, dv = build(idx[n_dev:], a.train_overlap), build(idx[:n_dev])
+    print(f"train windows={len(tr)} dev windows={len(dv)} training_unit={a.training_unit}", flush=True)
 
     def metrics(p):
         pr, lb = np.argmax(p.predictions, -1), p.label_ids
@@ -347,8 +361,10 @@ def main():
         metric_for_best_model="tok_f1", greater_is_better=True, logging_steps=max(10, steps // 20), report_to=[],
         seed=a.seed, dataloader_num_workers=0, save_only_model=True, **compat,
         use_cpu=(dev == "cpu"))
+    # Rounding short sentences to 64 would waste much of the benefit of length grouping.
+    pad_multiple = None if a.training_unit == "sentence" else 64
     trainer = Trainer(model=model, args=args, train_dataset=DS(tr), eval_dataset=DS(dv),
-                      data_collator=DataCollatorForTokenClassification(tok, pad_to_multiple_of=64),
+                      data_collator=DataCollatorForTokenClassification(tok, pad_to_multiple_of=pad_multiple),
                       compute_metrics=metrics)
 
     class Log(TrainerCallback):
@@ -400,6 +416,7 @@ def main():
 
     meta = {"base": a.base, "train": a.train, "replay": a.replay, "replay_docs": len(replay), "train_docs": len(train),
             "labels": labels, "new_labels": new, "epochs": a.epochs, "lr": a.lr, "bs": a.bs, "max_len": a.max_len,
+            "training_unit": a.training_unit, "threads": torch.get_num_threads() if dev == "cpu" else None,
             "train_overlap": a.train_overlap, "train_windows": len(tr), "best_dev_tok_f1": log.best_f1,
             "best_epoch": log.best_epoch, "last_epoch": last_ep, "last_dev_tok_f1": last_f1, "dev_tok_f1_per_epoch": evals}
     meta.update(save_last=save_last, save_best=save_best, final_eval=final_eval if evald else "skip",
@@ -412,7 +429,7 @@ def main():
     wins = []
     if evald:
         start = time.perf_counter()
-        wins = [w for d in evald for w in pack(d, n_sub, a.max_len)]
+        wins = [w for d in evald for w in unit_windows(d, n_sub, a.max_len, a.training_unit)]
         # Sort whole windows once so similar lengths share a batch and require less padding.
         wins.sort(key=lambda w: sum(n_sub[t] for t in w[0]))
         elapsed("prepare_eval", start)

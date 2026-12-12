@@ -25,7 +25,7 @@ threads:                        # CPU threads (auto / 0 = the default named on e
   spark_python_workers: 1       # torch threads per Spark Python worker (ModernBERT stage): keep 1
   audit: 0                      # torch threads per guard-model process; 0 = min(8, CPUs)
   audit_workers: 0              # guard-model processes; 0 = from CPUs and free RAM
-  train: 0                      # torch threads for ModernBERT training; 0 = every vCPU
+  train: 0                      # torch threads for ModernBERT training; 0 = half the vCPUs
 
 data:                           # entries here are added to the library's; the library is the usual way
   notes: {}
@@ -57,6 +57,7 @@ defaults:                       # starting values of the forms
     threshold: 0.5
     sample_n: 100
   train_bert:
+    training_unit: document
     epochs: 3
     lr: 2.0e-5
     batch: 16

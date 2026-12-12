@@ -18,7 +18,7 @@ const SETTINGS: { title: string; note?: string; fields: F[] }[] = [
     { path: ["threads", "spark_python_workers"], label: "spark python workers", type: "int", ph: "1", help: "torch threads per Spark Python worker (ModernBERT stage): keep 1", eff: (c) => c.threads.spark_python_workers },
     { path: ["threads", "audit"], label: "audit", type: "int", ph: "0", help: "torch threads per guard-model process; 0 = min(8, CPUs)", eff: (c) => c.threads.audit },
     { path: ["threads", "audit_workers"], label: "audit workers", type: "int", ph: "0", help: "guard-model processes; 0 = from CPUs and free RAM", eff: (c) => c.threads.audit_workers },
-    { path: ["threads", "train"], label: "train", type: "int", ph: "0", help: "torch threads for ModernBERT training; 0 = every vCPU", eff: (c) => c.threads.train },
+    { path: ["threads", "train"], label: "train", type: "int", ph: "0", help: "torch threads for ModernBERT training; 0 = half the vCPUs", eff: (c) => c.threads.train },
   ] },
   { title: "Train / test split", note: "of a notes file (pre-annotation)", fields: [
     { path: ["data", "split", "test_size"], label: "test size", type: "float", ph: "0.25", help: "share of the notes in the test split" },

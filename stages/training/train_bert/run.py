@@ -3,7 +3,7 @@
 params: base (model name) + base_path, train / eval: [{name, path, kind, use}] (CoNLLs from config.yaml, the library or
         the app's cleaned CoNLLs; plain names = config.yaml data.conll; kind preannotation: a Prediction's output, made
         a CoNLL first as the Code filter stage does (steps/preconll.py); use: 25% | 300 notes, a random part), label_map ({data label: model label | O}, applied to copies
-        of the CoNLLs in the job folder before training), epochs, lr, batch, max_len, seed, threads, output, save_last, save_best
+        of the CoNLLs in the job folder before training), training_unit, epochs, lr, batch, max_len, seed, threads, output, save_last, save_best
 """
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ if P.get("label_map"):                                   # the training stage's 
         print(f"  model outputs: {msum['labels_before']} -> {msum['labels_after']}", flush=True)
     (data / "label_map.json").write_text(json.dumps({"map": m, "files": done, "model": msum}, indent=1))
 cmd = [sys.executable, VENDOR / "finetune_phi.py", "--base", base, "--out", out,
-       "--train", *train_paths,
+       "--train", *train_paths, "--training-unit", P.get("training_unit", "document"),
        "--epochs", P["epochs"], "--lr", P["lr"], "--bs", P["batch"], "--max-len", P["max_len"], "--seed", P["seed"]]
 save_best = P.get("save_best", False)
 if save_best:
@@ -94,11 +94,11 @@ if last:
     cmd += ["--keep-last", last]
 if P.get("eval"):
     cmd += ["--eval", *eval_paths]
-threads = int(P.get("threads") or 0) or (os.cpu_count() or 1)   # torch CPU threads; 0 = every vCPU
+threads = int(P.get("threads") or 0) or max(1, (os.cpu_count() or 1) // 2)
 cmd += ["--threads", threads]
 for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ[v] = str(threads)
-print("command:\n  " + " ".join(str(c) for c in cmd), f"\n  CPU threads: {threads}" + (" (every vCPU)" if not P.get("threads") else "") + "\n",
+print("command:\n  " + " ".join(str(c) for c in cmd), f"\n  CPU threads: {threads}" + (" (automatic, half the vCPUs)" if not P.get("threads") else "") + "\n",
       flush=True)
 run(cmd)
 # Keep this job's results available when a later experiment reuses the output name.

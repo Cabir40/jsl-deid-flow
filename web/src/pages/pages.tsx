@@ -129,7 +129,7 @@ export function StagePage({ stage, item = "" }: { stage: string; item?: string }
           </div> : <div className="form" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(3, spec.inputs.length))}, minmax(0, 1fr))` }}>{spec.inputs.map(list)}</div>}
           <div className="form mt">{fields.map(field)}</div>
           {stage === "prediction" && <div className="note mt">Spark (config.yaml): master {cfg.spark["spark.master"]} · driver memory {cfg.spark["spark.driver.memory"]} · ONNX threads {cfg.spark["spark.jsl.settings.onnx.intraOpNumThreads"]} · partitions per batch {cfg.repartition}{params.split !== "all" && cfg.split?.stratify ? ` · the split is stratified by ${cfg.split.stratify}` : ""}</div>}
-          {stage === "train_bert" && <div className="note mt">CPU threads 0 = every vCPU ({cfg.cpus} here). Training is CPU heavy: one training at a time.</div>}
+          {stage === "train_bert" && <div className="note mt">Automatic CPU threads (0) uses half the vCPUs ({Math.max(1, Math.floor(cfg.cpus / 2))} here). Run one training job at a time.</div>}
         </div>
       </div>}
       <div className="card mt"><header><span className="t">{spec.step === "rule_based" || stage === "custom_pipeline" ? "Builds" : "Jobs"}</span><span className="m">{item || `${spec.label} only`} · {jobs?.length ?? "…"}</span></header>

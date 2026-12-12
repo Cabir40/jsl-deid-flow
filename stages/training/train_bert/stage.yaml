@@ -9,12 +9,16 @@ inputs:
   - {key: train, kinds: [conll, preannotation], min: 1, max: 99, role: train}
   - {key: eval, kinds: [conll, preannotation], min: 0, max: 99, role: eval}
 fields:
+  - {key: training_unit, label: Training unit, type: select, options: [sentence, document], default: document,
+     default_from: defaults.train_bert.training_unit,
+     option_labels: {sentence: Sentence, document: Document windows},
+     help: "Sentence keeps CoNLL sentences separate. Document windows combines sentences up to max length. Both split long sentences and hold out whole documents for validation."}
   - {key: epochs, label: epochs, type: float, default: 3, default_from: defaults.train_bert.epochs}
   - {key: lr, label: learning rate, type: float, default: 2.0e-5, default_from: defaults.train_bert.lr}
   - {key: batch, label: batch, type: int, default: 16, default_from: defaults.train_bert.batch}
   - {key: max_len, label: max length, type: int, default: 512, default_from: defaults.train_bert.max_len}
   - {key: seed, label: seed, type: int, default: 13, default_from: defaults.train_bert.seed}
-  - {key: threads, label: "CPU threads (0 = every vCPU)", type: int, default: 0, default_from: threads.train}
+  - {key: threads, label: "CPU threads (0 = half the vCPUs)", type: int, default: 0, default_from: threads.train}
   - {key: save_last, label: Save latest model, type: bool, default: true,
      help: "Save the final epoch. With both enabled, the latest model gets the _last suffix."}
   - {key: save_best, label: Save best model, type: bool, default: false,
