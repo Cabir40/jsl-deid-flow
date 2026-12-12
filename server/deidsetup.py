@@ -355,7 +355,7 @@ def run_params(cfg: dict, body: dict) -> dict:
     return {"source": str(body.get("source")), "source_type": src["type"], "mapping": mp["name"], "tables": tables, "extract": extract,
             "extract_method": body.get("extract_method") or "unload", "target": target, "deidentify": bool(body.get("deidentify", True)),
             "files_per_batch": num("files_per_batch", 0), "seed": num("seed", 10), "days": num("days", 14), "seconds": num("seconds", 1209600),
-            "ref_source": body.get("ref_source") or "faker", "unnormalized_date_mode": body.get("unnormalized_date_mode") or "skip",
+            "ref_source": body.get("ref_source") or "faker", "unnormalized_date_mode": body.get("unnormalized_date_mode") or "mask",
             "pipeline": pipe, "text_col": text_col, "blob_to_text": bool(body.get("blob_to_text", True))}
 
 

@@ -1,0 +1,193 @@
+"""Convert character-offset NER annotations from an Annotation Lab export to BIO CoNLL."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from itertools import chain
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from steps.conllio import DOC
+
+TOKEN = re.compile(r"\w+(?:['’]\w+)*|[^\w\s]")
+LINE_BREAK = re.compile(r"[\r\n\u0085\u2028\u2029]")
+SELECTIONS = ("prefer_gold", "gold_only", "latest")
+
+
+def completion_for(task, selection):
+    candidates = [
+        item for key in ("completions", "annotations") for item in (task.get(key) or [])
+        if isinstance(item.get("result"), list)
+        and not (item.get("was_cancelled") or item.get("skipped") or item.get("draft"))
+    ]
+    gold = [item for item in candidates if item.get("honeypot") or item.get("ground_truth")]
+    if selection != "latest" and gold:
+        return gold[-1]
+    return candidates[-1] if candidates and selection != "gold_only" else None
+
+
+def utf16_indexes(text):
+    """Map UTF-16 code-unit boundaries to Python character indexes."""
+    indexes = {0: 0}
+    offset = 0
+    for i, char in enumerate(text, 1):
+        offset += 1 + (ord(char) > 0xFFFF)
+        indexes[offset] = i
+    return indexes
+
+
+def spans_for(text, result, excluded):
+    raw = []
+    for row in result:
+        if row.get("type") != "labels":
+            continue
+        value = row["value"]
+        labels = {"".join(label.split()) for label in value["labels"]} - excluded
+        if not labels:
+            continue
+        if len(labels) != 1 or "" in labels or "O" in labels:
+            raise ValueError("a labeled span must have one valid entity label after exclusions")
+        start, end = value["start"], value["end"]
+        if type(start) is not int or type(end) is not int or not 0 <= start < end:
+            raise ValueError("a labeled span has invalid start/end offsets")
+        surface = value.get("text")
+        if surface is not None and not isinstance(surface, str):
+            raise ValueError("the text of a labeled span must be a string")
+        raw.append((start, end, labels.pop(), surface))
+
+    def aligned(indexes=None):
+        spans = []
+        for start, end, label, surface in raw:
+            a, b = (indexes.get(start), indexes.get(end)) if indexes is not None else (start, end)
+            if a is None or b is None or b > len(text):
+                return None
+            chunk = text[a:b]
+            if surface is not None and chunk.strip() != surface.strip():
+                return None
+            if not chunk.strip():
+                raise ValueError(f"labeled span {start}:{end} contains only whitespace")
+            spans.append((a + len(chunk) - len(chunk.lstrip()), b - len(chunk) + len(chunk.rstrip()), label))
+        return spans
+
+    spans = aligned()
+    utf16 = False
+    if spans is None and any(ord(char) > 0xFFFF for char in text):
+        spans = aligned(utf16_indexes(text))
+        utf16 = spans is not None
+    if spans is None:
+        raise ValueError("annotation offsets do not match the exported span text")
+    spans = sorted(set(spans))
+    if any(b > next_a for (_, b, _), (next_a, _, _) in zip(spans, spans[1:])):
+        raise ValueError("overlapping annotations cannot be represented as a single BIO label per token")
+    return spans, utf16
+
+
+def tagged_tokens(text, spans):
+    """Tokenize disjoint unlabeled and labeled ranges using their original offsets."""
+    cursor = 0
+    for entity, (start, end, label) in enumerate(spans):
+        for token in TOKEN.finditer(text, cursor, start):
+            yield token, "O", None
+        for i, token in enumerate(TOKEN.finditer(text, start, end)):
+            yield token, ("I-" if i else "B-") + label, entity
+        cursor = end
+    for token in TOKEN.finditer(text, cursor):
+        yield token, "O", None
+
+
+def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="lines", excluded=(), replace=False, progress=None) -> dict:
+    """Write one document per completed task and publish the output only after validation."""
+    if selection not in SELECTIONS or sentences not in ("lines", "document"):
+        raise ValueError("invalid completion selection or sentence mode")
+    if source.resolve() == output.resolve():
+        raise ValueError("input and output must be different files")
+    if output.exists() and not replace:
+        raise FileExistsError(f"{output.name} already exists. Choose another output name or enable Replace.")
+    with source.open(encoding="utf-8-sig") as handle:
+        tasks = json.load(handle)
+    if isinstance(tasks, dict):
+        tasks = tasks.get("tasks")
+    if not isinstance(tasks, list) or not tasks:
+        raise ValueError("expected an Annotation Lab JSON export with a non-empty list of tasks")
+
+    excluded = {"".join(label.split()) for label in excluded}
+    counts = dict(tasks=len(tasks), documents=0, entities=0, tokens=0, gold=0, other_completed=0, skipped=0, utf16_documents=0)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, prefix=".alab-", suffix=".tmp", delete=False) as handle:
+            tmp = Path(handle.name)
+            for number, task in enumerate(tasks, 1):
+                if progress and number % 100 == 0:
+                    progress(number - 1, len(tasks))
+                try:
+                    task_id = task.get("id", number)
+                    completion = completion_for(task, selection)
+                    if completion is None:
+                        counts["skipped"] += 1
+                        continue
+                    data = task["data"]
+                    text = data.get("text", data.get("longText"))
+                    if not isinstance(text, str):
+                        raise ValueError("missing data.text or data.longText")
+                    spans, utf16 = spans_for(text, completion["result"], excluded)
+                    tokens = tagged_tokens(text, spans)
+                    first = next(tokens, None)
+                    if first is None:
+                        counts["skipped"] += 1
+                        continue
+                except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                    reason = str(exc) if isinstance(exc, ValueError) else "invalid task or annotation structure"
+                    raise ValueError(f"Task {number} (position in the export): {reason}") from exc
+
+                doc_id = re.sub(r"\s+", "_", str(task_id)) or str(number)
+                handle.write(f"{DOC} -X- -{doc_id}- O\n\n")
+                previous_end, previous_entity = 0, None
+                for i, (token, tag, entity) in enumerate(chain((first,), tokens)):
+                    if (sentences == "lines" and i and (entity is None or entity != previous_entity)
+                            and LINE_BREAK.search(text, previous_end, token.start())):
+                        handle.write("\n")
+                    handle.write(f"{token.group()} X X {tag}\n")
+                    previous_end, previous_entity = token.end(), entity
+                    counts["tokens"] += 1
+                handle.write("\n")
+                counts["documents"] += 1
+                counts["entities"] += len(spans)
+                counts["utf16_documents"] += utf16
+                is_gold = completion.get("honeypot") or completion.get("ground_truth")
+                counts["gold" if is_gold else "other_completed"] += 1
+        if not counts["documents"]:
+            raise ValueError("no completed tasks with text matched the selected completion mode")
+        if replace:
+            tmp.replace(output)
+        else:
+            try:
+                output.hardlink_to(tmp)
+            except FileExistsError as exc:
+                raise FileExistsError(f"{output.name} already exists. Choose another output name or enable Replace.") from exc
+        return counts
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--selection", choices=SELECTIONS, default="prefer_gold")
+    parser.add_argument("--sentences", choices=("lines", "document"), default="lines")
+    parser.add_argument("--exclude", action="append", default=[], metavar="LABEL")
+    parser.add_argument("--replace", action="store_true")
+    args = parser.parse_args()
+    try:
+        summary = convert(args.input, args.output, selection=args.selection, sentences=args.sentences,
+                          excluded=args.exclude, replace=args.replace)
+    except (ValueError, OSError) as exc:
+        parser.exit(1, f"Error: {exc}\n")
+    print(json.dumps(summary))
+
+
+if __name__ == "__main__":
+    main()

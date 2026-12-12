@@ -125,6 +125,7 @@ export function JobDetail({ name, lines = 300, extra = true, onGone }: { name: s
           <span className="t">{job.label || job.name}</span>
           <span className="spacer" />
           <span className="m">{fmtDur(job.duration)}</span>
+          {job.step === "conll_generator" && job.status === "done" && <a className="btn small" href={`/api/jobs/${encodeURIComponent(job.name)}/conll/file`} download>⬇ CoNLL</a>}
           {job.status === "running" && <button className="btn danger" onClick={stop}>■ Stop</button>}
           {onGone && job.status !== "running" && <button className="btn small" disabled={job.pinned} title={job.pinned ? "a favorite: remove its star first" : "delete this job"} onClick={() => setDel(true)}>Delete</button>}
           {del && <DeleteJobs names={[job.name]} onClose={() => setDel(false)} onGone={onGone!} />}

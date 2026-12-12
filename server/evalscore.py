@@ -478,6 +478,11 @@ def raw_counts(notes: list[dict], key: str) -> dict:
 
 # ---------------------------------------------------------------- one dataset's report (the Prediction stage's evaluation)
 
+def error_context(row: dict) -> str:
+    """Join the saved slices with the original whitespace and punctuation."""
+    return "".join(row.get(key) or "" for key in ("left", "text", "right"))
+
+
 def report(out_dir: Path, k: int, name: str, kind: str, path: str, notes: list[dict], label_map: dict, ignore: set,
            seconds: float, text_rebuilt: bool) -> dict:
     """notes = [{doc_id, text, gold, tokens, pred}] (raw labels) -> writes <k>_<..>_errors.csv/.json and _notes.jsonl to out_dir;
@@ -486,8 +491,10 @@ def report(out_dir: Path, k: int, name: str, kind: str, path: str, notes: list[d
     mapped = scored(notes, label_map, ignore)
     rows, errs = score(mapped), errors(mapped)
     stem = f"{k}_" + re.sub(r"[^\w.-]+", "_", name)[:80]
-    pd.DataFrame(errs, columns=["status", "doc_id", "start", "end", "label", "raw_label", "text", "source", "other",
-                                "left", "right"]).to_csv(out_dir / f"{stem}_errors.csv", index=False)
+    error_rows = pd.DataFrame(errs, columns=["status", "doc_id", "start", "end", "label", "raw_label", "text", "source", "other",
+                                             "left", "right"])
+    error_rows["context"] = [error_context(row) for row in errs]
+    error_rows.to_csv(out_dir / f"{stem}_errors.csv", index=False, lineterminator="\r\n")
     (out_dir / f"{stem}_errors.json").write_text(json.dumps(errs))
     with open(out_dir / f"{stem}_notes.jsonl", "w", encoding="utf-8") as f:
         for n in notes:

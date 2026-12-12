@@ -442,11 +442,41 @@ def eval_errors(name: str, k: int, status: str = "", label: str = "", q: str = "
 
 @app.get("/api/jobs/{name}/eval/{k}/errors.csv")
 def eval_errors_csv(name: str, k: int):
+    import csv
+    from io import StringIO
+    from urllib.parse import quote
+
+    from fastapi.responses import StreamingResponse
+    from . import evalscore
+
     try:
         f = _eval_file(name, k, "_errors.csv")
+        with f.open(encoding="utf-8", newline="") as src:
+            columns = next(csv.reader(src), [])
     except FileNotFoundError as e:
         bad(e, 404)
-    return FileResponse(f, filename=f"{name}_{f.name}", media_type="text/csv")
+    filename = f"{name}_{f.name}"
+    if "context" in columns or not {"left", "text", "right"}.issubset(columns):
+        return FileResponse(f, filename=filename, media_type="text/csv")
+
+    def lines():
+        with f.open(encoding="utf-8", newline="") as src:
+            reader = csv.DictReader(src)
+            buf = StringIO(newline="")
+            writer = csv.DictWriter(buf, fieldnames=[*columns, "context"])
+            writer.writeheader()
+            for row in reader:
+                writer.writerow({**row, "context": evalscore.error_context(row)})
+                if buf.tell() >= 65536:
+                    yield buf.getvalue()
+                    buf.seek(0)
+                    buf.truncate()
+            if buf.tell():
+                yield buf.getvalue()
+
+    quoted = quote(filename)
+    disposition = f"attachment; filename*=utf-8''{quoted}" if quoted != filename else f'attachment; filename="{filename}"'
+    return StreamingResponse(lines(), media_type="text/csv", headers={"Content-Disposition": disposition})
 
 
 @app.get("/api/jobs/{name}/eval/{k}/tokens.csv")

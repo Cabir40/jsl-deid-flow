@@ -285,7 +285,7 @@ def deidentify(spark, cfg, tables_plan, pipe, text_col, df_of=None):
 
     def obfuscator(column_map):
         return StructuredDeidentification(spark, column_map, columnsSeed={c: seed for c in column_map}, obfuscateRefSource=d.get("ref_source") or "faker",
-                                          unnormalizedDateMode=d.get("unnormalized_date_mode") or "skip", seconds=int(d.get("seconds", 1209600)),
+                                          unnormalizedDateMode=d.get("unnormalized_date_mode") or "mask", seconds=int(d.get("seconds", 1209600)),
                                           days=int(d.get("days", 14))) if column_map else None
 
     def one(df, column_map, free, obf):

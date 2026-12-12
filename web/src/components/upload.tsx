@@ -9,6 +9,7 @@ import { useApp } from "./ui";
 export const UPLOADABLE: Record<string, { accept: string; what: string }> = {
   notes: { accept: ".csv,.tsv,.parquet,.zip", what: "CSV / parquet with a text column (or a zip of it)" },
   conll: { accept: ".conll,.txt,.zip", what: ".conll file (or a zip of it)" },
+  alab: { accept: ".json", what: "Annotation Lab JSON export" },
   preannotation: { accept: ".parquet,.zip,.tar,.gz,.tgz", what: "parquet file, or a zip of a parquet folder" },
   bert: { accept: ".zip,.tar,.gz,.tgz,.json,.safetensors,.bin,.txt,.model", what: "zip / tar.gz of the model folder, or its files" },
   pipeline: { accept: ".zip,.tar,.gz,.tgz", what: "zip / tar.gz of the pipeline folder" },

@@ -12,7 +12,7 @@ from deidflow import jobs as J
 from . import library as LB
 from . import rename as RN
 
-KINDS = ("notes", "conll", "preannotation", "pipeline", "bert", "ner", "guard", "phi_guard")
+KINDS = ("notes", "conll", "preannotation", "alab", "pipeline", "bert", "ner", "guard", "phi_guard")
 ELSEWHERE = {"rule_based": "a rule-based model: delete it on its rule page (Contextual parser / Regex matcher / Text matcher)",
              "base_pipeline": "a JSL pretrained pipeline: it downloads again on its next use"}
 

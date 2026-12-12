@@ -20,7 +20,7 @@ BACKUPS = C.HOME / "config_backups"
 KEEP = 20
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 MEM_RE = re.compile(r"^\d+(\.\d+)?[kKmMgGtT]?$")
-ENTRY_SECTIONS = [("data", "notes"), ("data", "conll"), ("data", "preannotation"),
+ENTRY_SECTIONS = [("data", "notes"), ("data", "conll"), ("data", "preannotation"), ("data", "alab"),
                   ("models", "pipelines"), ("models", "bert"), ("models", "base_pipelines"), ("models", "pretrained")]
 
 

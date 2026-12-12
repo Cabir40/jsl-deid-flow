@@ -447,11 +447,39 @@ table.jobs th, table.jobs td { padding-left: 8px; padding-right: 8px; } table.jo
 .tblpick label { display: flex; align-items: center; gap: 7px; font-size: 12px; cursor: pointer; padding: 2px 4px; border-radius: 4px; } .tblpick label.on { background: #14223a; } .tblpick label .dim { margin-left: auto; font-size: 11px; }
 .dsec { margin-bottom: 12px; } .dsec header .btn.small { margin-left: 4px; } table.dt td { padding-top: 6px; padding-bottom: 6px; } table.dt td.b { font-weight: 600; } td.r-acts { text-align: right; } td.r-acts .btn { margin-left: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
+.deid-page-head { justify-content: space-between; align-items: center; }
+.deid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.deid-actions .btn { white-space: nowrap; }
+.deid-workspace .dsec > header { flex-wrap: wrap; }
+#deid-setup .dsec { overflow-x: auto; }
+.deid-setup-choice { border: 0; padding: 0 0 2px; background: transparent; color: var(--blue); cursor: pointer; }
+.deid-setup-choice[aria-pressed="true"] { color: var(--green); }
+.deid-setup-choice:hover:not(:disabled) { text-decoration: underline; }
+.deid-setup-choice:disabled { color: var(--dim); cursor: default; }
+.deid-pipe-filter { width: min(145px, 100%); }
+.deid-pipeline-chip { background: var(--panel); cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.deid-pipeline-chip:hover { border-color: var(--muted); color: var(--text); }
+.deid-pipeline-chip[aria-pressed="true"] { color: var(--green); border-color: var(--green); background: #12301f; }
+.deid-preview-form { display: flex; flex-direction: column; gap: 10px; }
+.deid-preview-fields { display: grid; grid-template-columns: minmax(0, .8fr) repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
+.deid-preview-form .field { min-width: 0; }
+.deid-preview-form .field label { color: var(--muted); }
+.deid-preview-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; }
+.deid-preview-pipeline { flex: 1 0 min(220px, 100%); max-width: 340px; }
+.deid-preview-rows { width: 82px; }
+.deid-preview-controls > .note { align-self: end; padding-bottom: 6px; }
+.deid-convert { display: flex; align-items: center; gap: 7px; padding-bottom: 6px; }
+.deid-convert input { margin: 0; }
+.deid-mapping-warning { display: flex; gap: 6px 12px; align-items: center; flex-wrap: wrap; color: var(--amber); }
+.deid-advanced summary { color: var(--muted); cursor: pointer; width: fit-content; }
+.deid-preview-form .deid-advanced { margin-top: 0; }
 .deid-preview-scroll { overflow: auto; max-height: 420px; margin: 8px 0; }
 .pvt th, .pvt td { white-space: nowrap; }
 .pvt th[scope="colgroup"] { background: var(--panel2); border-left: 1px solid var(--line2); }
+.pvt th[scope="row"], .pvt th[rowspan] { position: sticky; left: 0; background: var(--panel); z-index: 1; }
 .pvt td .ell { max-width: 360px; }
 .pvt td.chg { background: #12301f; }
-button.pipeline-choice { background: var(--panel); cursor: pointer; }
-button.pipeline-choice:hover { border-color: var(--muted); color: var(--text); }
-button.pipeline-choice.ok { background: #12301f; }
+@media (max-width: 760px) {
+  .deid-preview-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .deid-convert { width: 100%; padding-bottom: 0; }
+}

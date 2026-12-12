@@ -9,7 +9,8 @@ import { fmtTime, usePoll } from "../util";
 /** the run settings both pages send (server/deidsetup.run_params) */
 type RunForm = Record<string, any>;
 const DEF: RunForm = { extract: "keep", extract_method: "unload", deidentify: true, files_per_batch: 0, seed: 10, days: 14, seconds: 1209600,
-  ref_source: "faker", unnormalized_date_mode: "skip", text_col: "both", blob_to_text: true, target: "" };
+  ref_source: "faker", unnormalized_date_mode: "mask", text_col: "both", blob_to_text: true, target: "" };
+const TEXT_OUTPUTS = [{ value: "both", label: "Obfuscated and masked" }, { value: "obfuscated", label: "Obfuscated only" }, { value: "masked", label: "Masked only" }];
 
 function useDeid() { return usePoll(() => api.deid(), 0); }
 
@@ -39,23 +40,35 @@ export function DeidSetupPage() {
 
 function DeidSetup({ st, reload, modal, setModal }: { st: DeidState; reload: () => void; modal: React.ReactNode; setModal: (modal: React.ReactNode) => void }) {
   const [f, set] = useRunForm(st);
+  const pipes = useNlpPipelines();
   const close = () => { setModal(null); reload(); };
+  const setup = { st, open: setModal, close };
   return (
-    <div className="scroll">
-      <div className="head"><h1>De-identification</h1><span className="sub">environments · connections · mappings · pipelines, then a try on a few rows</span></div>
-      <Envs st={st} reload={reload} open={setModal} close={close} />
-      <Conns st={st} reload={reload} open={setModal} close={close} />
-      <Maps st={st} reload={reload} open={setModal} close={close} />
-      <Pipes open={setModal} close={close} selected={f.pipeline} onSelect={(v) => set("pipeline", v)} />
-      <Try st={st} f={f} set={set} />
+    <div className="scroll deid-workspace">
+      <div className="head deid-page-head">
+        <h1>De-identification</h1>
+        <a className="btn small" href="#/deid-runs">Batch runs</a>
+      </div>
+      <section id="deid-setup" aria-label="De-identification setup">
+        <Envs {...setup} selected={f.env} onSelect={(name) => set("env", name)} />
+        <Conns {...setup} selected={f.source} onSelect={(name) => set("source", name)} />
+        <Maps {...setup} selected={f.mapping} onSelect={(name) => set("mapping", name)} />
+        <Pipes pipes={pipes} open={setModal} close={close} selected={f.pipeline} onSelect={(name) => set("pipeline", name)} />
+      </section>
+      <Try st={st} f={f} set={set} pipes={pipes} open={setModal} />
       {modal}
     </div>
   );
 }
 
-type SecP = { st: DeidState; reload: () => void; open: (m: React.ReactNode) => void; close: () => void };
+type SecP = { st: DeidState; open: (m: React.ReactNode) => void; close: () => void;
+  selected: string; onSelect: (name: string) => void };
 
-function Envs({ st, reload, open, close }: SecP) {
+function SetupChoice({ name, selected, onSelect, disabled }: Pick<SecP, "selected" | "onSelect"> & { name: string; disabled?: boolean }) {
+  return <button className="deid-setup-choice" type="button" disabled={disabled} aria-pressed={name === selected} onClick={() => onSelect(name)}>{name}</button>;
+}
+
+function Envs({ st, open, close, selected, onSelect }: SecP) {
   const { toast, reloadJobs } = useApp();
   const [jobs] = usePoll(() => api.jobs("deid_env"), 4000);
   const building = (jobs || []).filter((j) => j.status === "running");
@@ -63,7 +76,7 @@ function Envs({ st, reload, open, close }: SecP) {
   return <Sec title="Environments" meta="each run uses one: its own Python, Java and Spark NLP" add={<button className="btn small" onClick={() => build("deid", false)}>+ Build</button>}>
     {!st.envs.length && !building.length ? <div className="empty">none yet</div> :
       <table className="dt"><tbody>
-        {st.envs.map((x) => <tr key={x.name}><td className="mono b">{x.name}</td><td>{x.method} · Python {(x as any).python_version || "3.10"} · Java {(x as any).java_version || "?"} · JSL {x.jsl_version}</td><td className="mono muted"><div className="ell" title={x.python}>{x.python}</div></td>
+        {st.envs.map((x) => <tr key={x.name}><td className="mono b"><SetupChoice name={x.name} selected={selected} onSelect={onSelect} disabled={!x.exists} /></td><td>{x.method} · Python {(x as any).python_version || "3.10"} · Java {(x as any).java_version || "?"} · JSL {x.jsl_version}</td><td className="mono muted"><div className="ell" title={x.python}>{x.python}</div></td>
           <td className="nw">{x.exists ? <span className="g">ready</span> : <span className="r">missing</span>} · {fmtTime(x.built)}</td>
           <td className="nw r-acts"><button className="btn small" title="build it again (the Spark start at the end is the test)" onClick={() => build(x.name, true)}>Rebuild</button>
             <button className="jdel" title="delete it" onClick={() => open(<Modal title={`Delete the environment ${x.name}?`} onClose={close} actions={<><button className="btn" onClick={close}>Cancel</button>
@@ -108,7 +121,7 @@ function ConnModal({ type, c, close }: { type: "snowflake" | "local"; c?: any; c
   </Modal>;
 }
 
-function Conns({ st, open, close }: SecP) {
+function Conns({ st, open, close, selected, onSelect }: SecP) {
   const { toast } = useApp();
   const [test, setTest] = useState<Record<string, string>>({});
   const env = st.envs[0]?.name || "";
@@ -118,7 +131,7 @@ function Conns({ st, open, close }: SecP) {
   return <Sec title="Connections" meta="where the tables come from" add={<><button className="btn small" onClick={() => edit("snowflake")}>+ Snowflake</button><button className="btn small" onClick={() => edit("local")}>+ Local folder</button>
     <button className="btn small" disabled title="next: S3, Azure Blob, GCS">+ S3 / Blob / GCS</button></>}>
     {!st.connections.length ? <div className="empty">none yet</div> :
-      <table className="dt"><tbody>{st.connections.map((c) => <tr key={c.name}><td className="mono b">{c.name}</td><td>{c.type === "local" ? "local folder" : "Snowflake"}</td>
+      <table className="dt"><tbody>{st.connections.map((c) => <tr key={c.name}><td className="mono b"><SetupChoice name={c.name} selected={selected} onSelect={onSelect} /></td><td>{c.type === "local" ? "local folder" : "Snowflake"}</td>
         <td className="mono muted"><div className="ell">{c.type === "local" ? c.path : `${c.account} · ${c.user} · ${c.role} · ${c.warehouse}`}</div></td>
         <td className={`nw ${test[c.name]?.startsWith("✕") ? "r" : test[c.name]?.startsWith("✓") ? "g" : "dim"}`} style={{ maxWidth: 420, whiteSpace: "normal", fontSize: 12 }}>{test[c.name] || ""}</td>
         <td className="nw r-acts"><button className="btn small" disabled={!env && c.type !== "local"} title={env ? `test it (environment ${env})` : "build an environment first"} onClick={() => run(c.name)}>Test</button>
@@ -127,7 +140,7 @@ function Conns({ st, open, close }: SecP) {
   </Sec>;
 }
 
-function Maps({ st, open, close }: SecP) {
+function Maps({ st, open, close, selected, onSelect }: SecP) {
   const { toast } = useApp();
   const [chk, setChk] = useState<{ name: string; r: any } | null>(null);
   const snow = st.connections.find((c) => c.type === "snowflake")?.name || "", env = st.envs[0]?.name || "";
@@ -150,7 +163,7 @@ function Maps({ st, open, close }: SecP) {
   const check = (n: string) => { setChk({ name: n, r: null }); api.deidMapCheck(n, snow, env).then((r) => setChk({ name: n, r })).catch((e) => { setChk(null); toast(e.message, "err"); }); };
   return <Sec title="Mappings" meta="which column gets which treatment" add={<button className="btn small" onClick={add}>+ Add</button>}>
     {!st.mappings.length ? <div className="empty">none yet</div> :
-      <table className="dt"><tbody>{st.mappings.map((m) => <tr key={m.name}><td className="mono b">{m.name}</td><td className="mono">{m.database}.{m.schema}</td>
+      <table className="dt"><tbody>{st.mappings.map((m) => <tr key={m.name}><td className="mono b"><SetupChoice name={m.name} selected={selected} onSelect={onSelect} /></td><td className="mono">{m.database}.{m.schema}</td>
         <td className="nw">{m.tables} tables · {m.columns} columns{m.free_text_tables.length ? ` · ${m.free_text_tables.length} with free text` : ""}</td>
         <td><div className="ell" style={{ maxWidth: 340 }} title={Object.entries(m.actions).map(([a, n]) => `${a || "keep"} ${n}`).join(" · ")}>{Object.entries(m.actions).sort((a, b) => b[1] - a[1]).map(([a, n]) => `${a || "keep"} ${n}`).join(" · ")}</div>
           {Object.keys(m.unknown).length > 0 && <div className="r" style={{ fontSize: 11.5 }} title={Object.entries(m.unknown).map(([action, cols]) => `${action}: ${cols.join(", ")}`).join("\n")}>Unsupported mapping actions: {Object.keys(m.unknown).join(", ")}</div>}</td>
@@ -196,15 +209,18 @@ function PipeModal({ how, close, onDone }: { how: "url" | "path"; close: () => v
     <div className="note mt">A pipeline with a ModernBERT stage: its model must be on this machine too (Data & models → Relink after the import).</div></Modal>;
 }
 
-function Pipes({ open, close, selected, onSelect }: { open: (m: React.ReactNode) => void; close: () => void; selected: string; onSelect: (name: string) => void }) {
+function Pipes({ open, close, pipes, selected, onSelect }: Pick<SecP, "open" | "close" | "selected" | "onSelect"> & { pipes: ReturnType<typeof useNlpPipelines> }) {
   const { toast, reloadCat, reloadJobs } = useApp();
-  const pipes = useNlpPipelines();
+  const [query, setQuery] = useState("");
+  const shown = pipes.filter((pipe) => pipe.ref.toLowerCase().includes(query.trim().toLowerCase()));
   const add = (how: "url" | "path") => open(<PipeModal how={how} close={close} onDone={(n) => { toast(`importing ${n}`, "ok"); reloadJobs(); reloadCat(); close(); }} />);
-  return <Sec title="NLP pipelines" meta="choose one for free-text columns in previews and runs" add={<><UploadButton kind="pipeline" small label="⬆ Upload zip" onDone={() => reloadCat()} />
+  return <Sec title="NLP pipelines" meta="Select one for free-text columns" add={<>
+    {pipes.length > 8 && <input className="in deid-pipe-filter" type="search" aria-label="Filter NLP pipelines" placeholder="Filter pipelines" value={query} onChange={(e) => setQuery(e.target.value)} />}
+    <UploadButton kind="pipeline" small label="⬆ Upload zip" onDone={() => reloadCat()} />
     <button className="btn small" onClick={() => add("url")}>+ Link</button><button className="btn small" onClick={() => add("path")}>+ Path</button></>}>
-    {!pipes.length ? <div className="empty">none yet</div> : <div className="chips" role="group" aria-label="NLP pipeline selection">
-      {pipes.map((a) => <button key={a.id} type="button" className={`chip pipeline-choice ${selected === a.ref ? "ok" : ""}`} aria-pressed={selected === a.ref}
-        title={`${a.path || ""}\n${a.detail || ""}`} onClick={() => onSelect(a.ref)}>{a.ref}</button>)}
+    {!shown.length ? <div className="empty">{pipes.length ? "No matching pipelines" : "No saved pipelines"}</div> : <div className="chips" role="group" aria-label="NLP pipelines">
+      {shown.map((a) => <button key={a.id} type="button" className="chip deid-pipeline-chip" aria-pressed={selected === a.ref}
+        title={a.path ?? undefined} onClick={() => onSelect(a.ref)}>{a.ref}</button>)}
     </div>}
   </Sec>;
 }
@@ -224,70 +240,140 @@ function RunFields({ st, f, set, tables }: { st: DeidState; f: RunForm; set: (k:
   </div>;
 }
 
-function MoreSettings({ f, set }: { f: RunForm; set: (k: string, v: any) => void }) {
-  const [open, setOpen] = useState(false);
-  return <div className="mt"><span className="link" onClick={() => setOpen(!open)}>{open ? "▾" : "▸"} settings</span><span className="note"> · seed {f.seed} · {f.days} days · {f.seconds} s · {f.ref_source} · {f.text_col} · extract {f.extract_method}{f.files_per_batch ? ` · ${f.files_per_batch} files / batch` : ""}</span>
-    {open && <div className="form mt">
+function MoreSettings({ f, set, preview = false }: { f: RunForm; set: (k: string, v: any) => void; preview?: boolean }) {
+  return <details className="deid-advanced mt"><summary>Advanced settings</summary>
+    <div className="form mt">
       <div className="field"><label>seed (every de-identified column)</label><NumIn value={f.seed} onChange={(v) => set("seed", v)} /></div>
       <div className="field"><label>days (date shift)</label><NumIn value={f.days} onChange={(v) => set("days", v)} /></div>
       <div className="field"><label>seconds (timestamp shift)</label><NumIn value={f.seconds} onChange={(v) => set("seconds", v)} /></div>
       <div className="field"><label>fake values from</label><Select value={f.ref_source} options={["faker", "file", "both"]} onChange={(v) => set("ref_source", v)} /></div>
       <div className="field"><label>dates it can't read</label><Select value={f.unnormalized_date_mode} options={["skip", "obfuscate", "mask"]} onChange={(v) => set("unnormalized_date_mode", v)} /></div>
-      <div className="field"><label>free text output</label><Select value={f.text_col} options={[{ value: "both", label: "obfuscated and masked" }, { value: "obfuscated", label: "obfuscated (fake values)" }, { value: "masked", label: "masked (<LABEL>)" }]} onChange={(v) => set("text_col", v)} /></div>
-      <div className="field"><label>files per batch (0 = per file group)</label><NumIn value={f.files_per_batch} onChange={(v) => set("files_per_batch", v)} /></div>
-      <div className="field"><label>extract method</label><Select value={f.extract_method} options={[{ value: "unload", label: "unload (COPY INTO + GET)" }, { value: "select", label: "select (stream rows, no stage)" }]} onChange={(v) => set("extract_method", v)} /></div>
-      <div className="field"><label>&nbsp;</label><label className="evopt"><input type="checkbox" checked={f.blob_to_text} onChange={(e) => set("blob_to_text", e.target.checked)} />RTF / XML / HTML → text first</label></div>
-    </div>}</div>;
+      {!preview && <div className="field"><label>free text output</label><Select value={f.text_col} options={TEXT_OUTPUTS} onChange={(v) => set("text_col", v)} /></div>}
+      <div className="field"><label>{preview ? "export · files per batch" : "files per batch"} (0 = per file group)</label><NumIn value={f.files_per_batch} onChange={(v) => set("files_per_batch", v)} /></div>
+      <div className="field"><label>{preview ? "export · extract method" : "extract method"}</label><Select value={f.extract_method} options={[{ value: "unload", label: "unload (COPY INTO + GET)" }, { value: "select", label: "select (stream rows, no stage)" }]} onChange={(v) => set("extract_method", v)} /></div>
+      {!preview && <div className="field"><label className="evopt"><input type="checkbox" checked={f.blob_to_text} onChange={(e) => set("blob_to_text", e.target.checked)} />Convert RTF, XML, and HTML to text</label></div>}
+    </div>
+  </details>;
 }
 
 function useRunForm(st: DeidState) {
   const pipelineKey = "deidflow.nlpPipeline";
-  const [f, setF] = useState<RunForm>(() => ({ ...DEF, env: st.envs[0]?.name || "", source: st.connections[0]?.name || "", mapping: st.mappings[0]?.name || "", pipeline: localStorage.getItem(pipelineKey) || "", tables: [] }));
+  const [f, setF] = useState<RunForm>(() => ({ ...DEF, env: "", source: "", mapping: "", pipeline: localStorage.getItem(pipelineKey) || "", tables: [] }));
   const set = (k: string, v: any) => {
     if (k === "pipeline") localStorage.setItem(pipelineKey, v);
     setF((x) => ({ ...x, [k]: v }));
   };
-  return [f, set] as const;
+  return [{
+    ...f,
+    env: st.envs.some((env) => env.name === f.env) ? f.env : st.envs.find((env) => env.exists)?.name || st.envs[0]?.name || "",
+    source: st.connections.some((source) => source.name === f.source) ? f.source : st.connections[0]?.name || "",
+    mapping: st.mappings.some((mapping) => mapping.name === f.mapping) ? f.mapping : st.mappings[0]?.name || "",
+  } as RunForm, set] as const;
 }
 
-function Bundle({ f, tables, what = "script" }: { f: RunForm; tables: string[]; what?: "script" | "pipeline" }) {
+function Bundle({ f, tables, what = "script", disabled = false }: { f: RunForm; tables: string[]; what?: "script" | "pipeline"; disabled?: boolean }) {
   const { toast, reloadJobs } = useApp();
   const [job, setJob] = useState<string | null>(null);
   const [j] = usePoll(() => (job ? api.job(job) : Promise.resolve(null as any)), job ? 2000 : 0, [job]);
-  const key = `${what}:${f.pipeline}:${f.mapping}:${tables.join()}`, [made, setMade] = useState("");
+  const key = JSON.stringify({ ...f, what, tables }), [made, setMade] = useState("");
   const go = () => api.deidBundle({ ...f, tables, what }).then((r) => { setJob(r.name); setMade(key); reloadJobs(); }).catch((e) => toast(e.message, "err"));
   const tip = what === "pipeline" ? "the pipeline (pipeline/ + bert_model/ for a ModernBERT stage): unzip it next to the script" :
     "a zip to run this anywhere: the script, your utils, config, mapping, licence, a notebook, setup / run / Dataproc scripts (the pipeline is a separate download)";
   if (what === "pipeline" && !f.pipeline) return null;
   const fresh = job && made === key;
-  return <>{!fresh || (j && j.status !== "running" && j.status !== "done") ? <button className="btn small" disabled={!f.mapping || !f.source} title={tip} onClick={go}>⬇ {what === "pipeline" ? "Pipeline" : "Script"}</button>
+  return <>{!fresh || (j && j.status !== "running" && j.status !== "done") ? <button className="btn small" disabled={disabled || !f.mapping || !f.source} title={tip} onClick={go}>⬇ {what === "pipeline" ? "Pipeline" : "Script"}</button>
     : j?.status === "done" ? <a className="btn small primary" title={tip} href={api.deidBundleUrl(job!)} download>⬇ {what === "pipeline" ? "pipeline.zip" : "script.zip"}{j.result ? ` · ${j.result.match(/(\d+ MB)/)?.[1] || ""}` : ""}</a>
       : <span className="note">packing…</span>}</>;
 }
 
-function Try({ st, f, set }: { st: DeidState; f: RunForm; set: (k: string, v: any) => void }) {
+function Try({ st, f, set, pipes, open }: {
+  st: DeidState; f: RunForm; set: (k: string, v: any) => void; pipes: ReturnType<typeof useNlpPipelines>;
+  open: (modal: React.ReactNode) => void;
+}) {
   const { toast, reloadJobs } = useApp();
-  const [table, setTable] = useState(""), [rows, setRows] = useState<number | string>(10);
+  const [tableByMapping, setTableByMapping] = useState<Record<string, string>>({});
+  const [rows, setRows] = useState("10");
   const [job, setJob] = useState<string | null>(null);
-  const [m] = usePoll(() => (f.mapping ? api.deidMap(f.mapping) : Promise.resolve(null as any)), 0, [f.mapping]);
-  const [j] = usePoll(() => (job ? api.job(job) : Promise.resolve(null as any)), job ? 2500 : 0, [job]);
-  const tables = m ? Object.keys(m.tables) : [];
-  const t = table && tables.includes(table) ? table : tables[0] || "";
-  const go = () => api.deidTry({ ...f, table: t, rows }).then((r) => { setJob(r.name); reloadJobs(); }).catch((e) => toast(e.message, "err"));
-  return <Sec title="Try it" meta="compare original and de-identified values" add={<><Bundle f={f} tables={t ? [t] : []} /><Bundle f={f} tables={t ? [t] : []} what="pipeline" /></>}>
-    <div className="body">
-      <RunFields st={st} f={f} set={set} />
-      <div className="form mt">
-        <div className="field"><label>table</label><Select value={t} options={tables} onChange={setTable} /></div>
-        <div className="field"><label>rows</label><NumIn value={rows} onChange={setRows} /></div>
-        <div className="field"><label>&nbsp;</label><button className="btn primary" disabled={!f.env || !t || j?.status === "running"} onClick={go}>{j?.status === "running" ? "running…" : "▶ Try"}</button></div>
+  const [starting, setStarting] = useState(false);
+  const [loadedMap, , mapError] = usePoll(() => f.mapping ? api.deidMap(f.mapping) : Promise.resolve(null), 0, [f.mapping, st.mappings]);
+  const [j, , jobError] = usePoll(() => job ? api.job(job) : Promise.resolve(null), job ? 2500 : 0, [job]);
+  const m = loadedMap?.name === f.mapping ? loadedMap : null;
+  const tables = Object.keys(m?.tables ?? {});
+  const table = tableByMapping[f.mapping];
+  const t = tables.includes(table) ? table : tables[0] || "";
+  const freeTextTables = new Set(m?.summary.free_text_tables);
+  const freeText = freeTextTables.has(t);
+  const selectedPipe = pipes.find((pipe) => pipe.ref === f.pipeline);
+  const previewForm = { ...f, pipeline: freeText ? f.pipeline : "" };
+  const readyEnv = st.envs.some((env) => env.name === f.env && env.exists);
+  const limit = Number(rows);
+  const validRows = Number.isInteger(limit) && limit >= 1 && limit <= 500;
+  const status = starting || (job && j?.name !== job && !jobError) || j?.status === "running";
+  const issue = !readyEnv ? "Choose a ready environment." : !f.source ? "Add a source connection." : !f.mapping ? "Add a column mapping."
+    : !t ? (mapError ? "The mapping could not be loaded." : m ? "The mapping has no tables." : "Loading tables…")
+      : freeText && !selectedPipe ? "Choose an NLP pipeline for this table." : !validRows ? "Enter a row count from 1 to 500." : "";
+  const unknown = Object.keys(st.mappings.find((mapping) => mapping.name === f.mapping)?.unknown ?? {});
+  const showWarnings = () => {
+    if (!m) return;
+    const affected = Object.entries(m.tables).flatMap(([name, cols]) =>
+      Object.entries(cols).filter(([, action]) => unknown.includes(action)).map(([column, action]) => ({ name, column, action })));
+    affected.sort((a, b) => Number(b.name === t) - Number(a.name === t));
+    open(<Modal wide title={`Unsupported actions in ${m.name}`} onClose={() => open(null)}>
+      <div className="deid-preview-scroll">
+        <table><thead><tr><th>Table</th><th>Column</th><th>Mapping action</th></tr></thead>
+          <tbody>{affected.map(({ name, column, action }) => <tr key={JSON.stringify([name, column])}><td>{name}</td><td>{column}</td><td className="r">{action}</td></tr>)}</tbody>
+        </table>
       </div>
-      <MoreSettings f={f} set={set} />
-      {j && j.status === "running" && <div className="note mt">{j.progress?.text || "starting Spark…"} · <a className="link" href={`#/jobs/${job}`}>log</a></div>}
-      {j && j.status === "failed" && <div className="errbox mt">{j.error} · <a className="link" href={`#/jobs/${job}`}>log</a></div>}
-      {job && j?.status === "done" && <DeidPreviewResult job={job} />}
-    </div>
-  </Sec>;
+    </Modal>);
+  };
+  const go = () => {
+    setStarting(true);
+    api.deidTry({ ...previewForm, table: t, rows: limit }).then((r) => { setJob(r.name); reloadJobs(); })
+      .catch((e) => toast(e.message, "err")).finally(() => setStarting(false));
+  };
+  const jobLink = job && <a className="link" href={`#/jobs/${encodeURIComponent(job)}`}>View job log</a>;
+  return <>
+    <Sec title="Try it" meta="Compare original and de-identified values" add={<div className="deid-actions">
+      {t && <Bundle f={previewForm} tables={[t]} disabled={freeText && !selectedPipe} />}{t && selectedPipe && freeText && <Bundle f={previewForm} tables={[t]} what="pipeline" />}
+    </div>}>
+      <div className="body deid-preview-form">
+        <div className="deid-preview-fields">
+          <div className="field"><label htmlFor="deid-environment">Environment</label><Select id="deid-environment" value={f.env}
+            options={st.envs.map((env) => ({ value: env.name, label: `${env.name}${env.exists ? "" : " (unavailable)"}` }))} onChange={(v) => set("env", v)} /></div>
+          <div className="field"><label htmlFor="deid-source">Source</label><Select id="deid-source" value={f.source} options={st.connections.map((c) => c.name)} onChange={(v) => set("source", v)} /></div>
+          <div className="field"><label htmlFor="deid-mapping">Mapping</label><Select id="deid-mapping" value={f.mapping}
+            options={st.mappings.map((x) => ({ value: x.name, label: `${x.name} · ${x.database}.${x.schema}` }))} onChange={(v) => set("mapping", v)} /></div>
+          <div className="field"><label htmlFor="deid-table">Table</label><Select id="deid-table" value={t}
+            options={tables.length ? tables.map((name) => ({ value: name, label: freeTextTables.has(name) ? `${name} · free text` : name })) : [{ value: "", label: "Choose a mapping" }]}
+            onChange={(name) => setTableByMapping((current) => ({ ...current, [f.mapping]: name }))} /></div>
+        </div>
+        {unknown.length > 0 && <div className="deid-mapping-warning">
+          <span>Unsupported mapping actions: {unknown.join(", ")}</span>
+          <button type="button" className="btn small" onClick={showWarnings} disabled={!m}>View affected columns</button>
+        </div>}
+        <div className="deid-preview-controls">
+          {freeText && <>
+            <div className="field deid-preview-pipeline"><label htmlFor="deid-pipeline">NLP pipeline</label><Select id="deid-pipeline" value={f.pipeline}
+              options={[{ value: "", label: pipes.length ? "Choose a pipeline" : "Import a pipeline above" }, ...pipes.map((pipe) => pipe.ref),
+                ...(f.pipeline && !selectedPipe ? [{ value: f.pipeline, label: `${f.pipeline} (unavailable)` }] : [])]}
+              onChange={(name) => set("pipeline", name)} /></div>
+            <div className="field"><label htmlFor="deid-text-output">Free-text output</label><Select id="deid-text-output" value={f.text_col} options={TEXT_OUTPUTS} onChange={(v) => set("text_col", v)} /></div>
+          </>}
+          <div className="field deid-preview-rows"><label htmlFor="deid-rows">Rows</label><input id="deid-rows" className="in" type="number" min={1} max={500} value={rows} onChange={(e) => setRows(e.target.value)} /></div>
+          <button className="btn primary" disabled={Boolean(issue || status)} onClick={go}>{status ? "Running preview…" : validRows ? `Preview ${limit} ${limit === 1 ? "row" : "rows"}` : "Preview"}</button>
+          {freeText && <label className="deid-convert"><input type="checkbox" checked={f.blob_to_text} onChange={(e) => set("blob_to_text", e.target.checked)} />Convert RTF, XML, and HTML to text</label>}
+          {t && !freeText && <span className="note">No NLP pipeline needed</span>}
+        </div>
+        {issue && <div className="note" role="status">{issue}</div>}
+        <MoreSettings f={f} set={set} preview />
+        {mapError && <div className="errbox">{mapError}</div>}
+      </div>
+    </Sec>
+    {job && (status || j?.status === "failed" || j?.status === "stopped" || jobError) && <div className={j?.error || jobError ? "errbox" : "note"} role="status">
+      {jobError || j?.error || (j?.status === "stopped" ? "Preview stopped." : j?.progress?.text || "Starting preview…")} · {jobLink}
+    </div>}
+    {job && j?.status === "done" && <DeidPreviewResult job={job} jobLink={jobLink} />}
+  </>;
 }
 
 // ================================================================ page 2: runs

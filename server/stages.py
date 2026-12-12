@@ -18,7 +18,7 @@ SPECS = {k: {**{x: v[x] for x in ("label", "group", "step", "icon", "out", "hidd
          for k, v in REG.specs().items()}
 # shown in the palette, not runnable yet (stages/groups.yaml coming)
 COMING = {k: v["label"] for k, v in REG.coming().items()}
-KINDS = ["notes", "conll", "preannotation", "pipeline", "base_pipeline", "pretrained", "bert", "ner", "guard", "phi_guard", "rule_based"]
+KINDS = ["notes", "conll", "preannotation", "alab", "pipeline", "base_pipeline", "pretrained", "bert", "ner", "guard", "phi_guard", "rule_based"]
 
 
 def public_specs(cfg: dict | None = None) -> dict:
@@ -97,6 +97,10 @@ def catalog(cfg: dict) -> list[dict]:
         add("conll", k, "config", p, "CoNLL")
     for k, p in own("conll", C.app_outputs(cfg, "conll")).items():
         add("conll", k, "app", p, "in data/conll")
+    for k, p in C.named(cfg, "data", "alab").items():
+        add("alab", k, "config", p, "Annotation Lab JSON export")
+    for k, p in own("alab", C.app_outputs(cfg, "alab")).items():
+        add("alab", k, "app", p, "in data/alab")
     for k, p in C.named(cfg, "data", "preannotation").items():
         add("preannotation", k, "config", p, "pre-annotation")
     for k, p in own("preannotation", C.app_outputs(cfg, "preannotation")).items():

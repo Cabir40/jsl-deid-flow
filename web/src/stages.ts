@@ -100,15 +100,18 @@ export function defaults(stage: string, c: Config | null): Record<string, any> {
 }
 
 export const KIND_LABEL: Record<string, string> = {
+  alab: "Annotation Lab JSON",
   notes: "notes", conll: "CoNLL", preannotation: "pre-annotation", pipeline: "pipeline", base_pipeline: "JSL pipeline", pretrained: "pretrained model", bert: "ModernBERT", ner: "NER model", guard: "nano guard", phi_guard: "PHI Guard", rule_based: "rule-based model",
 };
 export const KIND_COLOR: Record<string, string> = {
+  alab: "var(--blue)",
   notes: "var(--blue)", preannotation: "var(--blue)", conll: "var(--orange)", pipeline: "var(--teal)", base_pipeline: "var(--teal)", pretrained: "var(--violet)", bert: "var(--teal)", ner: "var(--teal)", guard: "var(--violet)", phi_guard: "var(--violet)", rule_based: "var(--amber)",
 };
 export const KIND_BG: Record<string, string> = {
+  alab: "#14283d",
   notes: "#14283d", preannotation: "#14283d", conll: "#36210f", pipeline: "#0f2f2b", base_pipeline: "#0f2f2b", pretrained: "#251d3d", bert: "#0f2f2b", ner: "#0f2f2b", guard: "#251d3d", phi_guard: "#251d3d", rule_based: "#33290f",
 };
-export const KIND_IC: Record<string, string> = { notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", pretrained: "HUB", bert: "BRT", ner: "NER", guard: "NANO", phi_guard: "GRD", rule_based: "RUL" };
+export const KIND_IC: Record<string, string> = { alab: "JSON", notes: "CSV", conll: "CNL", preannotation: "PQ", pipeline: "PPL", base_pipeline: "JSL", pretrained: "HUB", bert: "BRT", ner: "NER", guard: "NANO", phi_guard: "GRD", rule_based: "RUL" };
 /** kinds a stage can make (data nodes of these kinds get an input handle) */
 export const PRODUCED = new Set(["pipeline", "preannotation", "bert", "conll", "rule_based", "notes", "ner", "phi_guard"]);
 

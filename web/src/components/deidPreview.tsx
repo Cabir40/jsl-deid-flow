@@ -1,8 +1,8 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import { api } from "../api";
 import { usePoll } from "../util";
 
-export function DeidPreviewResult({ job }: { job: string }) {
+export function DeidPreviewResult({ job, jobLink }: { job: string; jobLink?: ReactNode }) {
   const [preview, , error] = usePoll(() => api.deidPreview(job), 0, [job]);
   if (error) return <div className="errbox mt">{error}</div>;
   if (!preview) return null;
@@ -11,11 +11,13 @@ export function DeidPreviewResult({ job }: { job: string }) {
     ...c,
     results: c.outputs
       ? [{ label: "Obfuscated", name: c.outputs.obfuscated }, { label: "Masked", name: c.outputs.masked }]
-      : [{ label: "De-identified", name: c.out }],
+      : [{ label: rows.some((row, i) => changedValue(c.action, row[c.column], preview.after[i]?.[c.out])) ? "De-identified" : "Kept", name: c.out }],
   }));
 
   return <section className="card mt" aria-label="De-identification preview">
-    <header><span className="t">De-identification preview</span><span className="m">{preview.table} · {rows.length} of {preview.rows} sampled rows · {preview.from}</span></header>
+    <header><span className="t">Preview results</span><span className="m">{preview.table} · {rows.length} of {preview.rows} sampled rows · {preview.from}</span>
+      {jobLink && <><span className="spacer" />{jobLink}</>}
+    </header>
     <div className="body">
       {preview.unmapped.length > 0 && <div className="note">Unmapped columns left out of the preview. {preview.unmapped.join(", ")}</div>}
       <div className="deid-preview-scroll">
@@ -32,16 +34,20 @@ export function DeidPreviewResult({ job }: { job: string }) {
               <PreviewCell value={row[c.column]} />
               {c.results.map((out) => {
                 const value = preview.after[i]?.[out.name];
-                return <PreviewCell key={out.name} value={value} changed={c.action !== "keep" && value !== row[c.column]} />;
+                return <PreviewCell key={out.name} value={value} changed={changedValue(c.action, row[c.column], value)} />;
               })}
             </Fragment>)}
           </tr>)}</tbody>
         </table>
       </div>
       {!rows.length && <div className="empty">No rows in the sample.</div>}
-      <div className="note">Original values may contain PHI. Green cells show changed values.</div>
+      <div className="note">Green cells show changed values.</div>
     </div>
   </section>;
+}
+
+function changedValue(action: string, original: string | null | undefined, result: string | null | undefined) {
+  return action !== "keep" && result !== undefined && result !== original;
 }
 
 function PreviewCell({ value, changed }: { value: string | null | undefined; changed?: boolean }) {

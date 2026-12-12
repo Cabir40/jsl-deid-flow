@@ -28,6 +28,7 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 KINDS = {
     "notes": {"label": "notes file", "hint": "CSV or parquet with a text column"},
     "conll": {"label": "CoNLL file", "hint": ".conll (gold format, or token + label)"},
+    "alab": {"label": "Annotation Lab JSON", "hint": ".json export with completed text annotations"},
     "preannotation": {"label": "pre-annotation", "hint": "parquet file or folder with ner_chunk and masked columns"},
     "bert": {"label": "ModernBERT model", "hint": "folder with config.json, tokenizer files and weights"},
     "pipeline": {"label": "Spark NLP pipeline", "hint": "saved PipelineModel folder (metadata/ + stages/), zipped or as a folder"},
@@ -178,8 +179,8 @@ def _shallowest(paths: list[Path]) -> Path | None:
 def find_root(kind: str, folder: Path) -> Path:
     """the file or folder of `kind` inside a downloaded / unpacked folder"""
     files = [p for p in folder.rglob("*") if p.is_file()]
-    if kind in ("notes", "conll"):
-        ext = (".csv", ".tsv", ".parquet") if kind == "notes" else (".conll", ".txt", ".conllu", ".iob")
+    if kind in ("notes", "conll", "alab"):
+        ext = {"notes": (".csv", ".tsv", ".parquet"), "conll": (".conll", ".txt", ".conllu", ".iob"), "alab": (".json",)}[kind]
         hits = [p for p in files if p.suffix.lower() in ext]
         if kind == "notes" and not hits:
             pq = [p for p in folder.rglob("*") if p.is_dir() and any(p.glob("*.parquet"))]

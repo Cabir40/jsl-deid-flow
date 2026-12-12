@@ -31,10 +31,11 @@ SECRETS = HOME / "secrets"
 LAYOUT = {"base_pipeline": ("models", "base_pipelines"), "pipeline": ("models", "pipelines"), "bert": ("models", "bert"),
           "ner": ("models", "ner"), "rule_based": ("models", "rule_based"), "guard": ("models", "decision"),
           "phi_guard": ("models", "phi_guard"),
-          "notes": ("data", "notes"), "conll": ("data", "conll"), "preannotation": ("data", "preannotation")}
+          "notes": ("data", "notes"), "conll": ("data", "conll"), "preannotation": ("data", "preannotation"),
+          "alab": ("data", "alab")}
 
 # library kind -> where its entries go in the config
-KIND_SECTION = {"notes": ("data", "notes"), "conll": ("data", "conll"), "preannotation": ("data", "preannotation"),
+KIND_SECTION = {"notes": ("data", "notes"), "conll": ("data", "conll"), "preannotation": ("data", "preannotation"), "alab": ("data", "alab"),
                 "pipeline": ("models", "pipelines"), "bert": ("models", "bert"), "base_pipeline": ("models", "base_pipelines"),
                 "guard": ("models", "guards"), "pretrained": ("models", "pretrained"),
                 "ner": ("models", "ner"), "phi_guard": ("models", "phi_guards")}
@@ -202,7 +203,7 @@ def named(cfg: dict, section: str, sub: str) -> dict[str, Path]:
     return {k: resolve(cfg, v) for k, v in (cfg.get(section, {}).get(sub) or {}).items()}
 
 
-SUFFIX = {"notes": (".csv", ".parquet"), "conll": (".conll",), "preannotation": (".parquet",)}
+SUFFIX = {"notes": (".csv", ".parquet"), "conll": (".conll",), "preannotation": (".parquet",), "alab": (".json",)}
 
 
 def app_outputs(cfg: dict, kind: str) -> dict[str, Path]:
@@ -216,7 +217,7 @@ def app_outputs(cfg: dict, kind: str) -> dict[str, Path]:
     for p in sorted(d.iterdir()):
         if p.name.startswith(("_", ".")) or p.name.endswith(".tmp") or p.name.lower() == "readme.md":
             continue
-        if kind in ("notes", "conll"):
+        if kind in ("notes", "conll", "alab"):
             if p.is_file() and p.suffix.lower() in SUFFIX[kind]:
                 out[p.stem] = p
         elif kind == "preannotation":

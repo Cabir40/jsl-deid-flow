@@ -22,6 +22,7 @@ models/
   decision/         decision / guard models for the PHI leak check
 data/
   notes/            <name>.csv or .parquet with a text column
+  alab/             <name>.json exported from Annotation Lab
   conll/            <name>.conll
   preannotation/    <name>.parquet: pipeline predictions
 notebooks/          notebooks made from flows (📓 Notebook), and the job folders of their runs
@@ -36,6 +37,7 @@ rule sets' `rules.yaml` files are in git.
 | Screen / stage | What it does |
 |---|---|
 | **Flow** | The flow as a graph: data, models and stages as boxes. **Monitor** shows live status, progress and logs; **✎ Edit** adds (double-click or drag from the palette), connects, moves and deletes them. **▶ Run flow** runs every stage that isn't done, in order. |
+| *Data processing* · **CoNLL Generator** | Converts completed Annotation Lab JSON annotations to BIO CoNLL using the original span offsets. Upload a JSON export, choose the output name, and download the resulting CoNLL from the completed job. |
 | *Data processing* · **Data splitter** | Splits notes, a CoNLL or a pre-annotation into train / test (/ dev) parts of the same kind by percentage, optionally **stratified by a column** (each value keeps its share in every part). Identical note texts always stay in one part, a CoNLL is split by note, and the same seed gives the same parts. |
 | *Data processing* · **Code filter** | Label clean-up: identifier-labelled chunks that are clinical concept codes (SNOMED, CPT, ICD, LOINC, GUIDs) go back to `O`; writes a cleaned CoNLL. |
 | *Data processing* · **Label filter** | Keeps or drops labels of a CoNLL or pre-annotation (the others become O); can drop notes without entities and repeated notes. |
@@ -56,6 +58,18 @@ rule sets' `rules.yaml` files are in git.
 The round: **(Rule-based models →) Build Pipeline → Prediction → Code filter → Train ModernBERT → a new model → the next
 Build Pipeline**;
 the PHI leak check and Prediction's evaluation mode check any step.
+
+### Generate CoNLL from Annotation Lab
+
+Open **Data processing → CoNLL Generator**, upload the JSON export, select it and start the job. The output appears in
+`data/conll/` and can be connected to training or prediction in a Flow. The default selects the last gold annotation when
+available, otherwise the last completed annotation in export order. Choose **Gold only** to require a reviewed annotation.
+The converter verifies the offsets against the exported spans and stops on mismatches or conflicting overlaps. It keeps an
+entity intact across an input line break and writes `X` in the two POS columns. The generator requires only Python.
+
+```bash
+python -m steps.alab_conll result_v1.json deid_gold_aligned.conll --selection gold_only
+```
 
 **All jobs** lists every run. ☆ makes one a favorite (listed first, can't be deleted); ✕, or the checkboxes for several, deletes a job's log, report and working
 files. What a job made (models, pipelines, datasets, predictions) always stays.

@@ -77,9 +77,9 @@ export function NumIn({ value, onChange, float }: { value: any; onChange: (v: nu
   );
 }
 
-export function Select({ value, options, onChange }: { value: any; options: (string | { value: string; label: string })[]; onChange: (v: string) => void }) {
+export function Select({ id, value, options, onChange }: { id?: string; value: any; options: (string | { value: string; label: string })[]; onChange: (v: string) => void }) {
   return (
-    <select className="in" value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+    <select className="in" id={id} value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
       {options.map((o) => typeof o === "string" ? <option key={o} value={o}>{o}</option> : <option key={o.value} value={o.value}>{o.label}</option>)}
     </select>
   );

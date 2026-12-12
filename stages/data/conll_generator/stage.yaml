@@ -1,0 +1,18 @@
+label: CoNLL Generator
+icon: "⇥"
+order: 5
+out: conll
+inputs:
+  - {key: export, kinds: [alab], min: 1, max: 1}
+uploads: [alab]
+fields:
+  - {key: selection, label: Annotations, type: select, options: [prefer_gold, gold_only, latest], default: prefer_gold,
+     option_labels: {prefer_gold: "Gold if available, otherwise last completion", gold_only: "Gold only", latest: "Last completed annotation"}}
+  - {key: sentences, label: Sentence breaks, type: select, options: [lines, document], default: lines,
+     option_labels: {lines: "Line breaks outside annotated spans", document: "One sentence per task"}}
+  - {key: excluded, label: "Exclude labels (comma separated)", type: text, default: ""}
+  - {key: output, label: "Save as (data/conll/….conll)", type: text, default: alab_gold}
+  - {key: replace, label: If the output exists, type: select, options: [stop, replace], default: stop,
+     option_labels: {stop: "Keep the existing file", replace: "Replace after successful conversion"}}
+blurb: Convert an Annotation Lab JSON export into a four-column BIO CoNLL. Upload the JSON here or select one from Data & models.
+  Tags follow the original annotation offsets. The two POS columns use X placeholders.
