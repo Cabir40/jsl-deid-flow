@@ -64,7 +64,7 @@ the PHI leak check and Prediction's evaluation mode check any step.
 Open **Data processing → CoNLL Generator**, upload the JSON export, select it and start the job. The output appears in
 `data/conll/` and can be connected to training or prediction in a Flow. The default selects the last gold annotation when
 available, otherwise the last completed annotation in export order. Choose **Gold only** to require a reviewed annotation.
-The converter verifies the offsets against the exported spans and stops on mismatches or conflicting overlaps. It keeps an
+The converter counts and skips verified whitespace-only spans and stops on mismatched offsets or conflicting overlaps. It keeps an
 entity intact across an input line break and writes `X` in the two POS columns. The generator requires only Python.
 
 ```bash

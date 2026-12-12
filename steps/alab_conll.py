@@ -58,6 +58,7 @@ def spans_for(text, result, excluded):
 
     def aligned(indexes=None):
         spans = []
+        whitespace_spans = 0
         for start, end, label, surface in raw:
             a, b = (indexes.get(start), indexes.get(end)) if indexes is not None else (start, end)
             if a is None or b is None or b > len(text):
@@ -66,21 +67,23 @@ def spans_for(text, result, excluded):
             if surface is not None and chunk.strip() != surface.strip():
                 return None
             if not chunk.strip():
-                raise ValueError(f"labeled span {start}:{end} contains only whitespace")
+                whitespace_spans += 1
+                continue
             spans.append((a + len(chunk) - len(chunk.lstrip()), b - len(chunk) + len(chunk.rstrip()), label))
-        return spans
+        return spans, whitespace_spans
 
-    spans = aligned()
+    result = aligned()
     utf16 = False
-    if spans is None and any(ord(char) > 0xFFFF for char in text):
-        spans = aligned(utf16_indexes(text))
-        utf16 = spans is not None
-    if spans is None:
+    if result is None and any(ord(char) > 0xFFFF for char in text):
+        result = aligned(utf16_indexes(text))
+        utf16 = result is not None
+    if result is None:
         raise ValueError("annotation offsets do not match the exported span text")
+    spans, whitespace_spans = result
     spans = sorted(set(spans))
     if any(b > next_a for (_, b, _), (next_a, _, _) in zip(spans, spans[1:])):
         raise ValueError("overlapping annotations cannot be represented as a single BIO label per token")
-    return spans, utf16
+    return spans, utf16, whitespace_spans
 
 
 def tagged_tokens(text, spans):
@@ -112,7 +115,8 @@ def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="l
         raise ValueError("expected an Annotation Lab JSON export with a non-empty list of tasks")
 
     excluded = {"".join(label.split()) for label in excluded}
-    counts = dict(tasks=len(tasks), documents=0, entities=0, tokens=0, gold=0, other_completed=0, skipped=0, utf16_documents=0)
+    counts = dict(tasks=len(tasks), documents=0, entities=0, tokens=0, gold=0, other_completed=0, skipped=0,
+                  utf16_documents=0, whitespace_spans_skipped=0)
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp = None
     try:
@@ -131,7 +135,8 @@ def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="l
                     text = data.get("text", data.get("longText"))
                     if not isinstance(text, str):
                         raise ValueError("missing data.text or data.longText")
-                    spans, utf16 = spans_for(text, completion["result"], excluded)
+                    spans, utf16, whitespace_spans = spans_for(text, completion["result"], excluded)
+                    counts["whitespace_spans_skipped"] += whitespace_spans
                     tokens = tagged_tokens(text, spans)
                     first = next(tokens, None)
                     if first is None:

@@ -13,6 +13,9 @@ try:
 except (OSError, ValueError) as exc:
     raise SystemExit(f"Error: {exc}") from None
 save_json(job / "summary.json", {**counts, "conll": str(output)})
-print(f"[conll_generator] {counts['documents']} documents · {counts['entities']} entities · {counts['tokens']} tokens -> {output.name}", flush=True)
+skipped = counts["whitespace_spans_skipped"]
+skipped_note = f" · {skipped} whitespace-only spans skipped" if skipped else ""
+print(f"[conll_generator] {counts['documents']} documents · {counts['entities']} entities · {counts['tokens']} tokens"
+      f"{skipped_note} -> {output.name}", flush=True)
 print(f"Gold: {counts['gold']} · Other completions: {counts['other_completed']} · Skipped tasks: {counts['skipped']}", flush=True)
 print("DONE", flush=True)
