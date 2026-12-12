@@ -32,7 +32,7 @@ export interface DeidEnv { name: string; method: string; python: string; java_ho
 export interface DeidMapSummary { tables: number; columns: number; actions: Record<string, number>; free_text_tables: string[]; unknown: Record<string, string[]> }
 export interface DeidMapping { name: string; database: string; schema: string; source?: string | null; saved?: number; tables: Record<string, Record<string, string>>; summary: DeidMapSummary }
 export interface DeidConn { name: string; type: "snowflake" | "local"; account?: string; user?: string; role?: string; warehouse?: string; path?: string; has_token: boolean; saved: number }
-export interface DeidPreview { table: string; from: string; rows: number; unmapped: string[]; columns: { column: string; action: string; out: string }[]; before: Record<string, any>[]; after: Record<string, any>[] }
+export interface DeidPreview { table: string; from: string; rows: number; unmapped: string[]; columns: { column: string; action: string; out: string; outputs?: { obfuscated: string; masked: string } }[]; before: Record<string, string | null>[]; after: Record<string, string | null>[] }
 export interface DeidState { envs: DeidEnv[]; connections: DeidConn[];
   mappings: ({ name: string; database: string; schema: string; source?: string | null; saved?: number } & DeidMapSummary)[]; actions: string[]; ca: { ca_bundle: string; truststore: string } }
 /** what deleting a job does: why it can't be (problem), and the flow boxes that show it (again: Run flow would run the box again) */

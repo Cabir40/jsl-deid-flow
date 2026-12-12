@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { api, type DeidMapping, type DeidState, type Job } from "../api";
+import { DeidPreviewResult } from "../components/deidPreview";
 import { JobDetail, JobsTable } from "../components/jobs";
 import { Modal, NumIn, Select, TextIn, useApp } from "../components/ui";
 import { UploadButton } from "../components/upload";
@@ -8,7 +9,7 @@ import { fmtTime, usePoll } from "../util";
 /** the run settings both pages send (server/deidsetup.run_params) */
 type RunForm = Record<string, any>;
 const DEF: RunForm = { extract: "keep", extract_method: "unload", deidentify: true, files_per_batch: 0, seed: 10, days: 14, seconds: 1209600,
-  ref_source: "faker", unnormalized_date_mode: "skip", text_col: "obfuscated", blob_to_text: false, target: "" };
+  ref_source: "faker", unnormalized_date_mode: "skip", text_col: "both", blob_to_text: true, target: "" };
 
 function useDeid() { return usePoll(() => api.deid(), 0); }
 
@@ -232,7 +233,7 @@ function MoreSettings({ f, set }: { f: RunForm; set: (k: string, v: any) => void
       <div className="field"><label>seconds (timestamp shift)</label><NumIn value={f.seconds} onChange={(v) => set("seconds", v)} /></div>
       <div className="field"><label>fake values from</label><Select value={f.ref_source} options={["faker", "file", "both"]} onChange={(v) => set("ref_source", v)} /></div>
       <div className="field"><label>dates it can't read</label><Select value={f.unnormalized_date_mode} options={["skip", "obfuscate", "mask"]} onChange={(v) => set("unnormalized_date_mode", v)} /></div>
-      <div className="field"><label>free text output</label><Select value={f.text_col} options={[{ value: "obfuscated", label: "obfuscated (fake values)" }, { value: "masked", label: "masked (<LABEL>)" }]} onChange={(v) => set("text_col", v)} /></div>
+      <div className="field"><label>free text output</label><Select value={f.text_col} options={[{ value: "both", label: "obfuscated and masked" }, { value: "obfuscated", label: "obfuscated (fake values)" }, { value: "masked", label: "masked (<LABEL>)" }]} onChange={(v) => set("text_col", v)} /></div>
       <div className="field"><label>files per batch (0 = per file group)</label><NumIn value={f.files_per_batch} onChange={(v) => set("files_per_batch", v)} /></div>
       <div className="field"><label>extract method</label><Select value={f.extract_method} options={[{ value: "unload", label: "unload (COPY INTO + GET)" }, { value: "select", label: "select (stream rows, no stage)" }]} onChange={(v) => set("extract_method", v)} /></div>
       <div className="field"><label>&nbsp;</label><label className="evopt"><input type="checkbox" checked={f.blob_to_text} onChange={(e) => set("blob_to_text", e.target.checked)} />RTF / XML / HTML → text first</label></div>
@@ -266,15 +267,14 @@ function Bundle({ f, tables, what = "script" }: { f: RunForm; tables: string[]; 
 
 function Try({ st, f, set }: { st: DeidState; f: RunForm; set: (k: string, v: any) => void }) {
   const { toast, reloadJobs } = useApp();
-  const [table, setTable] = useState(""), [rows, setRows] = useState<number | string>(20);
+  const [table, setTable] = useState(""), [rows, setRows] = useState<number | string>(10);
   const [job, setJob] = useState<string | null>(null);
   const [m] = usePoll(() => (f.mapping ? api.deidMap(f.mapping) : Promise.resolve(null as any)), 0, [f.mapping]);
   const [j] = usePoll(() => (job ? api.job(job) : Promise.resolve(null as any)), job ? 2500 : 0, [job]);
-  const [pv] = usePoll(() => (job && j?.status === "done" ? api.deidPreview(job) : Promise.resolve(null as any)), 0, [job, j?.status]);
   const tables = m ? Object.keys(m.tables) : [];
   const t = table && tables.includes(table) ? table : tables[0] || "";
   const go = () => api.deidTry({ ...f, table: t, rows }).then((r) => { setJob(r.name); reloadJobs(); }).catch((e) => toast(e.message, "err"));
-  return <Sec title="Try it" meta="a few rows of one table, before / after (nothing is saved)" add={<><Bundle f={f} tables={t ? [t] : []} /><Bundle f={f} tables={t ? [t] : []} what="pipeline" /></>}>
+  return <Sec title="Try it" meta="compare original and de-identified values" add={<><Bundle f={f} tables={t ? [t] : []} /><Bundle f={f} tables={t ? [t] : []} what="pipeline" /></>}>
     <div className="body">
       <RunFields st={st} f={f} set={set} />
       <div className="form mt">
@@ -285,24 +285,9 @@ function Try({ st, f, set }: { st: DeidState; f: RunForm; set: (k: string, v: an
       <MoreSettings f={f} set={set} />
       {j && j.status === "running" && <div className="note mt">{j.progress?.text || "starting Spark…"} · <a className="link" href={`#/jobs/${job}`}>log</a></div>}
       {j && j.status === "failed" && <div className="errbox mt">{j.error} · <a className="link" href={`#/jobs/${job}`}>log</a></div>}
-      {pv && <Preview pv={pv} />}
+      {job && j?.status === "done" && <DeidPreviewResult job={job} />}
     </div>
   </Sec>;
-}
-
-function Preview({ pv }: { pv: NonNullable<Awaited<ReturnType<typeof api.deidPreview>>> }) {
-  const [after, setAfter] = useState(true);
-  const cols = pv.columns;
-  return <div className="mt">
-    <div className="row" style={{ gap: 10, alignItems: "center" }}><b style={{ fontSize: 12.5 }}>{pv.table}</b><span className="note">{pv.rows} rows from {pv.from}{pv.unmapped.length ? ` · ⚠ not in the map (left out): ${pv.unmapped.join(", ")}` : ""}</span><span className="spacer" />
-      <span className="seg"><a className={!after ? "on" : ""} onClick={() => setAfter(false)}>before</a><a className={after ? "on" : ""} onClick={() => setAfter(true)}>after</a></span></div>
-    <div style={{ overflow: "auto", maxHeight: 420 }} className="mt">
-      <table className="pvt"><thead><tr>{cols.map((c) => <th key={c.column} title={c.action}>{after ? c.out : c.column}<div className={c.action === "keep" ? "dim" : c.action === "free_text" ? "y" : "g"}>{c.action}</div></th>)}</tr></thead>
-        <tbody>{(after ? pv.after : pv.before).map((r, i) => <tr key={i}>{cols.map((c) => { const v = r[after ? c.out : c.column], b = pv.before[i]?.[c.column];
-          return <td key={c.column} className={after && c.action !== "keep" && String(v) !== String(b) ? "chg" : ""}><div className="ell" style={{ maxWidth: c.action === "free_text" ? 520 : 220 }} title={String(v ?? "")}>{v ?? <span className="dim">null</span>}</div></td>; })}</tr>)}</tbody></table>
-    </div>
-    <div className="note">real data from your source: this screen shows PHI ("before") · green cells: changed by the de-identification</div>
-  </div>;
 }
 
 // ================================================================ page 2: runs

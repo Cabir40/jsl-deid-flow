@@ -12,8 +12,8 @@ For each table:
                parquet already in <extract_dir>/<TABLE>/.
   2. de-identify batch by batch (batching.py: files grouped by data_<a>_<b>; a batch with _SUCCESS is done, so a re-run continues):
                structured columns with StructuredDeidentification (the map's value is the entity, "" keeps the column),
-               free_text columns through the NLP pipeline -> <COLUMN>_OBFUSCATED and <COLUMN>_MASKED in both mode
-               or <COLUMN>_DEID in single-output mode (the original column is dropped)
+               free_text columns through the NLP pipeline -> obfuscated <COLUMN> and <COLUMN>_MASKED in both mode
+               or <COLUMN>_DEID in single-output mode (the raw value is dropped)
                -> <target>/<TABLE>.parquet/<batch>/
 A column in the data but not in the map stops its table: a new column never passes through unchecked.
 
@@ -233,7 +233,7 @@ def load_pipeline(cfg):
 def text_outputs(col, mode):
     """Pipeline annotation columns and their corresponding table column names."""
     if mode == "both":
-        return {"obfuscated": f"{col}_OBFUSCATED", "masked": f"{col}_MASKED"}
+        return {"obfuscated": col, "masked": f"{col}_MASKED"}
     return {mode: f"{col}_DEID"}
 
 
@@ -246,17 +246,25 @@ def run_deid_pipeline(pipe, text_col, df, col_list):
     taken = {c.casefold() for c in df.columns}
     for col in col_list:
         for out in text_outputs(col, text_col).values():
+            if out == col:
+                continue
             if out.casefold() in taken:
                 raise SystemExit(f"Error: the de-identification output column `{out}` already exists")
             taken.add(out.casefold())
-    saved_text = "_deid_input_text"
-    while saved_text.casefold() in taken:
-        saved_text += "_"
+    # Keep other columns with names reserved by the NLP pipeline under temporary aliases.
+    reserved = {"text", "obfuscated", "masked"}
+    saved = {}
+    for name in df.columns:
+        if name.casefold() in reserved:
+            alias = f"_deid_input_{name.casefold()}"
+            while alias.casefold() in taken:
+                alias += "_"
+            saved[name] = alias
+            taken.add(alias.casefold())
     for col in col_list:
-        # The pipeline expects `text`. Preserve an unrelated input column of that name.
-        original_text = next((c for c in df.columns if c != col and c.casefold() == "text"), None)
-        if original_text:
-            df = df.withColumnRenamed(original_text, saved_text)
+        renamed = {name: alias for name, alias in saved.items() if name != col and name in df.columns}
+        for name, alias in renamed.items():
+            df = df.withColumnRenamed(name, alias)
         keep = [quote_col(c) for c in df.columns if c != col]
         res = pipe.transform(df.withColumnRenamed(col, "text"))
         outputs = text_outputs(col, text_col)
@@ -264,8 +272,8 @@ def run_deid_pipeline(pipe, text_col, df, col_list):
         if missing:
             raise SystemExit(f"Error: the pipeline is missing free-text output(s): {', '.join(missing)}. Check the pipeline or select another free-text output.")
         df = res.selectExpr(*keep, *(f"{quote_col(name)}.result[0] as {quote_col(out)}" for name, out in outputs.items()))
-        if original_text:
-            df = df.withColumnRenamed(saved_text, original_text)
+        for name, alias in renamed.items():
+            df = df.withColumnRenamed(alias, name)
     return df
 
 
@@ -312,7 +320,7 @@ def deidentify(spark, cfg, tables_plan, pipe, text_col, df_of=None):
                 if is_done(batch):
                     part = next(Path(batch["out"]).glob("part-*.parquet"), None)
                     if part is None or not expected.issubset(pq.ParquetFile(part).schema_arrow.names):
-                        raise SystemExit(f"Error: {out} has completed batches without both free-text outputs. Choose a new target folder.")
+                        raise SystemExit(f"Error: {out} has completed batches with different free-text output columns. Choose a new target folder.")
         todo = pending_batches(batches) if "://" not in out else batches
         log(f"\n== {t}: {len(column_map)} structured column(s), {len(free)} free text · {len(batches)} batch(es), {len(todo)} to run")
         obf, rows = obfuscator(column_map), 0

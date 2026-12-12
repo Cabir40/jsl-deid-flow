@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, type EvalDataset, type EvalOpts, type Job } from "../api";
 import { fmtDur, fmtTime, usePoll } from "../util";
+import { DeidPreviewResult } from "./deidPreview";
 import { ExampleResult, Fold } from "./example";
 import { Chart, Modal, Pill, ProgressBar, Select, Spark, useApp } from "./ui";
 
@@ -149,6 +150,7 @@ export function JobDetail({ name, lines = 300, extra = true, onGone }: { name: s
           {!res.length && <div className="note mt">no resource samples for this job (written every 5 s while it runs)</div>}
         </div>
       </div>
+      {extra && job.step === "deid_run" && job.params?.preview && job.status === "done" && <DeidPreviewResult job={job.name} />}
       {extra && job.example && <ExampleResult ex={job.example} />}
       <Fold id="log" title="log" meta={`noise filtered · last ${lines} lines`} right={<a className="link mono" href={`/api/jobs/${encodeURIComponent(job.name)}/log`} target="_blank" rel="noreferrer">full log ↗</a>}>
         <pre className="log" style={{ maxHeight: 380 }} ref={logRef}

@@ -84,7 +84,7 @@ $PY -m pip install -q spark-nlp=={nlp} spark-nlp-jsl=={jsl} --extra-index-url "h
 echo "ready: ./run.sh"
 ''')
 (out / "run.sh").write_text('''#!/usr/bin/env bash
-# the de-identification: every table in config.json (or: ./run.sh --tables A,B · a try: ./run.sh --tables A --preview 20)
+# the de-identification: every table in config.json (or: ./run.sh --tables A,B · a try: ./run.sh --tables A --preview 10)
 set -euo pipefail
 cd "$(dirname "$0")"
 [ -d env/lib/jvm ] && export JAVA_HOME="$PWD/env/lib/jvm"
@@ -126,10 +126,10 @@ nb = {"cells": [
         "import json, sys\n", "sys.path.insert(0, '.')\n", "import deid_job as D\n",
         "cfg = D.Cfg('config.json')\n", "mapping = json.load(open(cfg.p('mapping')))\n",
         "tables = cfg.get('tables') or list(mapping)\n", "tables"]},
-    {"cell_type": "markdown", "metadata": {}, "source": ["## 1. a try: 20 rows of the first table, before / after"]},
+    {"cell_type": "markdown", "metadata": {}, "source": ["## 1. Preview 10 rows of the first table"]},
     {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": [
-        "D.preview(cfg, mapping, tables[0], 20, 'preview.json')\n", "import pandas as pd\n", "pv = json.load(open('preview.json'))\n",
-        "pd.DataFrame(pv['before']).head(), pd.DataFrame(pv['after']).head()"]},
+        "D.preview(cfg, mapping, tables[0], 10, 'preview.json')\n", "import pandas as pd\n", "pv = json.load(open('preview.json'))\n",
+        "pd.concat({'Original': pd.DataFrame(pv['before']), 'De-identified': pd.DataFrame(pv['after'])}, axis=1)"]},
     {"cell_type": "markdown", "metadata": {}, "source": ["## 2. extract from Snowflake (skipped for a local input)"]},
     {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": ["D.extract(cfg, tables)"]},
     {"cell_type": "markdown", "metadata": {}, "source": ["## 3. de-identify, batch by batch (a re-run continues)"]},
@@ -155,7 +155,7 @@ The Snowflake token is not in it: put it in `snowflake_secret.json` (`{{"passwor
 ## On a machine
 
     ./setup_env.sh                 # once: ./env with Python 3.10, Java 11 (conda) and Spark NLP for Healthcare {jsl}
-    ./run.sh --tables {tables[0]} --preview 20    # a try: 20 rows, before / after -> preview.json
+    ./run.sh --tables {tables[0]} --preview 10    # compare original and de-identified rows in preview.json
     ./run.sh                       # every table; ./run.sh --tables A,B for some; a stopped run continues with the batches not done
 
 Or open `deid_run.ipynb` (the same steps, cell by cell).
