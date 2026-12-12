@@ -6,7 +6,12 @@ def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict,
     from server import labels as LB
     if not out:
         raise ValueError("save as: a name is needed")
-    for a in inputs["train"] + inputs.get("eval", []):
+    save_last = P.get("save_last", True)
+    save_best = P.get("save_best", False)
+    if not isinstance(save_last, bool) or not isinstance(save_best, bool) or not (save_last or save_best):
+        raise ValueError("Enable Save latest model or Save best model.")
+    evaluation = inputs.get("eval", [])
+    for a in inputs["train"] + evaluation:
         if not a.get("path"):
             raise ValueError(f"{a['ref']}: no file for this {'pre-annotation' if a['kind'] == 'preannotation' else 'CoNLL'}")
     b = inputs["base"][0]
@@ -18,7 +23,8 @@ def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict,
             x["use"] = str(use[a["ref"]]).strip()
         return x
     sp = {"base": b["ref"], "base_path": b["path"], "train": [item(a) for a in inputs["train"]],
-          "eval": [item(a) for a in inputs.get("eval", [])], "epochs": float(P.get("epochs") or 3),
+          "save_last": save_last, "save_best": save_best,
+          "eval": [item(a) for a in evaluation], "epochs": float(P.get("epochs") or 3),
           "lr": float(P.get("lr") or 2e-5), "batch": int(P.get("batch") or 16), "max_len": int(P.get("max_len") or 512),
           "seed": int(P.get("seed") or 13), "threads": int(P.get("threads") or 0) or None, "output": out}
     lm = LB.clean_map(P.get("label_map"))

@@ -89,3 +89,38 @@
     - {type: ChunkMergeModel, in: {chunks: [ner_chunk_raw]}, out: ner_chunk, set: {priority: longer, blackList: "ICD10_CODE, CPT_CODE, PROBLEM, TEST, TREATMENT, DEVICE"}}
     - {type: LightDeIdentification, in: {text: document, chunk: ner_chunk}, out: masked, set: {mode: mask, maskingPolicy: entity_labels}}
     - {type: LightDeIdentification, in: {text: document, chunk: ner_chunk}, out: obfuscated, set: {mode: obfuscate, obfuscateDate: true, seed: 40}}
+
+- key: modernbert
+  label: modernbert
+  description: "Select a ModernBERT model in stage 4. The merged chunks drive masking and IOB labels."
+  stages:
+    - &bert_document {type: DocumentAssembler, out: document}
+    - &bert_splitter {type: InternalDocumentSplitter, in: {text: document}, out: splitter, set: {splitMode: recursive, chunkSize: 512, chunkOverlap: 40}}
+    - &bert_tokenizer {type: Tokenizer, in: {text: splitter}, out: token}
+    - &bert_model {type: ner, pick: bert, in: {text: splitter, token: token}, out: ner_deid_modernbert}
+    - {type: ChunkMergeModel, in: {chunks: [ner_deid_modernbert]}, out: ner_chunk, set: {priority: longer}}
+    - &bert_mask {type: LightDeIdentification, in: {text: document, chunk: ner_chunk}, out: masked, set: {mode: mask, maskingPolicy: entity_labels}}
+    - &bert_iob {type: IOBTagger, in: {token: token, chunk: ner_chunk}, out: ner_label, set: {scheme: IOB}}
+
+- key: modernbert_rule
+  label: modernbert_rule
+  description: "Select a ModernBERT model in stage 4. Six rule stages add hospital, date, email, name and phone matches."
+  stages:
+    - *bert_document
+    - *bert_splitter
+    - *bert_tokenizer
+    - *bert_model
+    - {type: rules, in: {text: splitter, token: token}, out: entity_rules_hospital_text_matcher, model: {kind: rule_based, ref: hospital_text_matcher, source: app}}
+    - {type: rules, in: {text: document}, out: entity_rules_date_matcher, model: {kind: rule_based, ref: date_matcher, source: app}}
+    - {type: rules, in: {text: document}, out: entity_rules_email_matcher, model: {kind: rule_based, ref: email_matcher, source: app}}
+    - {type: rules, in: {text: document}, out: entity_rules_hospital_regex_matcher, model: {kind: rule_based, ref: hospital_regex_matcher, source: app}}
+    - {type: rules, in: {text: document}, out: entity_rules_name_regex_matcher, model: {kind: rule_based, ref: name_regex_matcher, source: app}}
+    - {type: rules, in: {text: document}, out: entity_rules_phone_matcher, model: {kind: rule_based, ref: phone_matcher, source: app}}
+    - type: ChunkMergeModel
+      in:
+        chunks: [ner_deid_modernbert, entity_rules_hospital_text_matcher, entity_rules_date_matcher, entity_rules_email_matcher,
+                 entity_rules_hospital_regex_matcher, entity_rules_name_regex_matcher, entity_rules_phone_matcher]
+      out: ner_chunk
+      set: {priority: longer}
+    - *bert_mask
+    - *bert_iob

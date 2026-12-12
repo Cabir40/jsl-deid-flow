@@ -643,23 +643,31 @@ def training_report(name: str):
             train = {"runtime_s": num("train_runtime"), "train_loss": num("train_loss"), "steps": step}
         elif "loss" in kv:
             loss.append([step, num("loss")])
-    meta = _json.loads((out / "train_meta.json").read_text()) if (out / "train_meta.json").exists() else None
-    report = []
-    rp = out / "eval_report.md"
-    if rp.exists():
-        for line in rp.read_text().splitlines():
-            cells = [x.strip().strip("*") for x in line.strip().strip("|").split("|")]
-            if len(cells) == 6 and cells[0] not in ("label", "---"):
-                report.append(dict(zip(["label", "support", "found", "r", "p", "f1"], cells)))
+    # New jobs have their own snapshots. Legacy jobs only have the model folder.
+    results = job if "save_best" in P or "final_eval" in P or (job / "train_meta.json").exists() else out
+    metadata = results / "train_meta.json"
+    meta = _json.loads(metadata.read_text()) if metadata.exists() else None
+
+    def read_report(path):
+        rows = []
+        if path.exists():
+            for line in path.read_text().splitlines():
+                cells = [x.strip().strip("*") for x in line.strip().strip("|").split("|")]
+                if len(cells) == 6 and cells[0] not in ("label", "---"):
+                    rows.append(dict(zip(["label", "support", "found", "r", "p", "f1"], cells)))
+        return rows
+
     model = out / "model"
-    lastd = C.place(c, "bert", f"{P.get('output')}_last", make=False)        # the last epoch's model (older jobs: none)
-    lmeta = _json.loads((lastd / "train_meta.json").read_text()) if (lastd / "train_meta.json").exists() else None
-    last = {"name": lastd.name, "path": str(lastd / "model"), "ready": (lastd / "model" / "config.json").exists(),
-            "epoch": (lmeta or {}).get("last_epoch"), "dev_f1": (lmeta or {}).get("last_dev_tok_f1")} if lmeta else None
+    lastd = C.place(c, "bert", f"{P.get('output')}_last", make=False)
+    last = None
+    if meta and meta.get("last_model") and P.get("save_last", True):
+        last = {"name": lastd.name, "path": str(lastd / "model"), "ready": (lastd / "model" / "config.json").exists(),
+                "epoch": meta.get("last_epoch"), "dev_f1": meta.get("last_dev_tok_f1")}
     ents = sorted({l[2:] for l in (meta or {}).get("labels", []) if l != "O"})
     lm = _json.loads((job / "data" / "label_map.json").read_text()) if (job / "data" / "label_map.json").exists() else None
     return {"output": P.get("output"), "dir": str(out), "evals": evals, "loss": loss, "train": train, "meta": meta,
-            "report": report, "eval_files": [x["name"] if isinstance(x, dict) else x for x in P.get("eval") or []],
+            "report": read_report(results / "eval_report.md"), "last_report": read_report(results / "eval_report_last.md"),
+            "eval_files": [x["name"] if isinstance(x, dict) else x for x in P.get("eval") or []],
             "label_map": lm, "last": last,
             "model": {"path": str(model), "ready": (model / "config.json").exists(),
                       "size_mb": round(sum(f.stat().st_size for f in model.glob("*") if f.is_file()) / 2**20) if model.exists() else 0,

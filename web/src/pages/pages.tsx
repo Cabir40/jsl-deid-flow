@@ -6,7 +6,7 @@ import { JobDetail, JobsTable, PreannotationBrowser } from "../components/jobs";
 import { Chart, Picks, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
 import { FieldInput } from "../components/fields";
 import { handed, PipelineModels } from "../components/pipelines";
-import { conllName, defaults, KIND_COLOR, KIND_LABEL, shown, stageFields, stageOfJob, stagePage, type Field } from "../stages";
+import { conllName, defaults, predictionField, KIND_COLOR, KIND_LABEL, shown, stageFields, stageOfJob, stagePage, type Field } from "../stages";
 import { fmtDur, isToday, usePoll } from "../util";
 
 // ---------------------------------------------------------------- overview
@@ -91,6 +91,8 @@ export function StagePage({ stage, item = "" }: { stage: string; item?: string }
   const suggested = generator ? conllName(local ? params.local_path : first?.path || first?.ref || "") : "";
   const formParams = generator && params.output === "" ? { ...params, output: suggested } : params;
   const field = (f: Field) => {
+    if (stage === "prediction" && f.key === "output")
+      f = predictionField(f, params, picked.flatMap((id) => (cat || []).filter((a) => a.id === id)));
     const output = generator && f.key === "output";
     return <FieldInput key={f.key} f={output && suggested ? { ...f, placeholder: suggested } : f} params={formParams}
       art={first ? { kind: first.kind, ref: first.ref, source: first.source } : null}

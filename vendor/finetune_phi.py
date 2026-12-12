@@ -15,9 +15,9 @@ packed per document; without -DOCSTART- every sentence is its own document). Sev
 --train / --eval. --label-map renames tags, e.g. '{"MRN": "MEDICALRECORD", "NAME": "PATIENT"}', and maps a label
 to "O" to drop it.
 
-Model selection: --dev-frac of the TRAIN docs is held out and the epoch with the best token F1 on it is kept.
---eval prints a per-label span report (any-overlap match; "found" = overlapped by any PHI prediction), written to
-<out>/eval_report.md.
+The default saves the final epoch. --save-best selects the best token F1 on the internal development split.
+--keep-last DIR saves both (best in --out and latest in DIR). --eval scores each distinct saved model on
+the supplied evaluation data and writes a per-label span report to each model folder's parent.
 
 Recipe used for the shipped models: 3 epochs, lr 5e-5, batch 16, warmup 0.1, weight decay 0.01, max_len 512.
 For continuing from a PHI model use a smaller step (lr 1e-5..3e-5, 1-2 epochs) and replay some of the
@@ -220,7 +220,7 @@ def spans(tags):
     return out
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def tag_windows(model, tok, windows, device, bs=32, max_len=512):
     id2 = model.config.id2label
     res = []
@@ -238,11 +238,10 @@ def tag_windows(model, tok, windows, device, bs=32, max_len=512):
     return res
 
 
-def eval_report(model, tok, eval_docs, n_sub, max_len, device):
+def eval_report(model, tok, wins, max_len, device, bs):
     st = defaultdict(lambda: [0, 0, 0]); ps = defaultdict(lambda: [0, 0])
     ov = lambda a, b: a[0] < b[1] and b[0] < a[1]  # noqa: E731
-    wins = [w for d in eval_docs for w in pack(d, n_sub, max_len)]
-    preds = tag_windows(model.eval(), tok, [w for w, _ in wins], device, max_len=max_len)
+    preds = tag_windows(model.eval(), tok, [w for w, _ in wins], device, bs=bs, max_len=max_len)
     for (_, gt), pt in zip(wins, preds):
         G, P = spans(gt), spans(pt)
         for g in G:
@@ -283,7 +282,12 @@ def main():
     ap.add_argument("--device", default=None)
     ap.add_argument("--threads", type=int, default=0, help="torch CPU threads (0 = every vCPU, os.cpu_count())")
     ap.add_argument("--keep-last", default=None, help="also save the last epoch's model (--out keeps the best epoch's) in this folder")
+    ap.add_argument("--save-best", action="store_true", help="save the best epoch instead of the latest")
     a = ap.parse_args()
+    save_best = a.save_best or bool(a.keep_last)
+    save_last = not save_best or bool(a.keep_last)
+    if a.keep_last and Path(a.keep_last).resolve() == Path(a.out).resolve():
+        ap.error("--keep-last must be different from --out")
 
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
@@ -299,6 +303,9 @@ def main():
     if replay:
         random.shuffle(replay); replay = replay[: int(len(train) * a.replay_frac)]
     evald = [d for f in a.eval for d in read_conll(f, lm)]
+    final_eval = "both" if a.keep_last else "best" if save_best else "latest"
+    print(f"Save latest: {save_last} | Save best: {save_best} | Final evaluation: "
+          f"{final_eval if evald else 'skipped (no eval data)'}", flush=True)
     docs = train + replay
     ents = sorted({g[2:] for d in docs for s in d for _, g in s if g != "O"})
     model, labels, new = load_model(a.base, [f"{p}-{e}" for e in ents for p in ("B", "I")])
@@ -336,7 +343,7 @@ def main():
         output_dir=str(out / "checkpoints"), num_train_epochs=a.epochs, learning_rate=a.lr,
         per_device_train_batch_size=a.bs, per_device_eval_batch_size=a.bs * 2, gradient_accumulation_steps=a.grad_accum,
         weight_decay=0.01, warmup_steps=math.ceil(0.1 * steps * a.epochs), lr_scheduler_type="linear",
-        eval_strategy="epoch", save_strategy="epoch", save_total_limit=1, load_best_model_at_end=True,
+        eval_strategy="epoch", save_strategy="no", load_best_model_at_end=False,
         metric_for_best_model="tok_f1", greater_is_better=True, logging_steps=max(10, steps // 20), report_to=[],
         seed=a.seed, dataloader_num_workers=0, save_only_model=True, **compat,
         use_cpu=(dev == "cpu"))
@@ -345,6 +352,21 @@ def main():
                       compute_metrics=metrics)
 
     class Log(TrainerCallback):
+        best_f1 = None
+        best_step = None
+        best_epoch = None
+        best_weights = None
+
+        def on_evaluate(self, args_, state, control, metrics, model, **kw):
+            score = metrics["eval_tok_f1"]
+            if self.best_f1 is None or score > self.best_f1:
+                self.best_f1, self.best_step, self.best_epoch = score, state.global_step, state.epoch
+                # Only keep an earlier winner in memory when requested. No epoch checkpoint writes.
+                if save_best:
+                    self.best_weights = None
+                    if state.global_step < state.max_steps:
+                        self.best_weights = {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
+
         def on_log(self, args_, state, control, logs=None, **kw):
             if logs:
                 print(f"[{time.strftime('%H:%M:%S')}] step {state.global_step}/{state.max_steps} " +
@@ -354,41 +376,83 @@ def main():
             if state.global_step % max(1, state.max_steps // 200) == 0 or state.global_step == state.max_steps:
                 print(f"[progress] step {state.global_step}/{state.max_steps} epoch {state.epoch or 0:.3f}/"
                       f"{args_.num_train_epochs:g} t {time.time():.0f}", flush=True)
-    trainer.add_callback(Log())
-    t0 = time.time()
+    log = Log()
+    trainer.add_callback(log)
+    timings = {}
+    def elapsed(phase, start):
+        timings[phase] = round(time.perf_counter() - start, 3)
+        print(f"[timing] {phase}={timings[phase]}s", flush=True)
+
+    t0 = time.perf_counter()
     trainer.train()
-    print(f"trained in {(time.time() - t0) / 60:.1f} min; best dev tok_f1={trainer.state.best_metric}", flush=True)
-    trainer.save_model(str(out / "model")); tok.save_pretrained(str(out / "model"))
+    elapsed("training", t0)
+    print(f"trained in {timings['training'] / 60:.1f} min; best dev tok_f1={log.best_f1}", flush=True)
     evals = [(h.get("epoch"), h["eval_tok_f1"]) for h in trainer.state.log_history if "eval_tok_f1" in h]
-    best_ep = next((e for e, f in evals if f == trainer.state.best_metric), None)
-    last_ep, last_f1 = evals[-1] if evals else (None, None)
+    last_ep, last_f1 = evals[-1]
+    same = log.best_step == trainer.state.global_step
+    last_dir = Path(a.keep_last) if a.keep_last else out
+
+    def save(directory, phase):
+        start = time.perf_counter()
+        trainer.save_model(str(directory / "model"))
+        tok.save_pretrained(str(directory / "model"))
+        elapsed(phase, start)
+
     meta = {"base": a.base, "train": a.train, "replay": a.replay, "replay_docs": len(replay), "train_docs": len(train),
             "labels": labels, "new_labels": new, "epochs": a.epochs, "lr": a.lr, "bs": a.bs, "max_len": a.max_len,
-            "train_overlap": a.train_overlap, "train_windows": len(tr), "best_dev_tok_f1": trainer.state.best_metric,
-            "best_epoch": best_ep, "last_epoch": last_ep, "last_dev_tok_f1": last_f1, "dev_tok_f1_per_epoch": evals}
-    last_dir = None
-    if a.keep_last:                                          # the last epoch's checkpoint (the Trainer always keeps the latest and the best)
-        ck = sorted((out / "checkpoints").glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]))
-        if ck:
-            last_dir = Path(a.keep_last) / "model"
-            shutil.rmtree(last_dir, ignore_errors=True)
-            AutoModelForTokenClassification.from_pretrained(str(ck[-1])).save_pretrained(str(last_dir))
-            tok.save_pretrained(str(last_dir))
-            (Path(a.keep_last) / "train_meta.json").write_text(json.dumps({**meta, "kept": "last epoch", "best_dev_tok_f1": last_f1,
-                                                                            "best_model": str(out / "model")}, indent=2))
-            meta["last_model"] = str(last_dir)
-            print(f"last epoch ({last_ep:g}, dev tok_f1={last_f1:.4f}) saved {last_dir}; the best epoch ({best_ep}) is in {out / 'model'}"
-                  if last_ep is not None and last_f1 is not None else f"last epoch saved {last_dir}", flush=True)
-    shutil.rmtree(out / "checkpoints", ignore_errors=True)
-    (out / "train_meta.json").write_text(json.dumps({**meta, "kept": "best epoch"}, indent=2))
+            "train_overlap": a.train_overlap, "train_windows": len(tr), "best_dev_tok_f1": log.best_f1,
+            "best_epoch": log.best_epoch, "last_epoch": last_ep, "last_dev_tok_f1": last_f1, "dev_tok_f1_per_epoch": evals}
+    meta.update(save_last=save_last, save_best=save_best, final_eval=final_eval if evald else "skip",
+                eval_docs=len(evald), timings_s=timings, reused_eval=bool(evald and same and a.keep_last))
+    if a.keep_last:
+        meta["last_model"] = str(last_dir / "model")
+    for file in {out / "eval_report.md", out / "eval_report_last.md", last_dir / "eval_report.md"}:
+        file.unlink(missing_ok=True)
+
+    wins = []
     if evald:
-        rep = eval_report(trainer.model.to(dev), tok, evald, n_sub, a.max_len, dev)
-        (out / "eval_report.md").write_text(rep + "\n")
-        print(rep)
-        if last_dir:
-            rep = eval_report(AutoModelForTokenClassification.from_pretrained(str(last_dir)).to(dev), tok, evald, n_sub, a.max_len, dev)
-            (Path(a.keep_last) / "eval_report.md").write_text(rep + "\n")
-            print("\nthe last epoch's model:\n" + rep)
+        start = time.perf_counter()
+        wins = [w for d in evald for w in pack(d, n_sub, a.max_len)]
+        # Sort whole windows once so similar lengths share a batch and require less padding.
+        wins.sort(key=lambda w: sum(n_sub[t] for t in w[0]))
+        elapsed("prepare_eval", start)
+
+    def evaluate(phase):
+        start = time.perf_counter()
+        bs = min(128, max(32, a.bs)) if dev == "cpu" else min(32, a.bs)
+        report = eval_report(trainer.model, tok, wins, a.max_len, dev, bs)
+        elapsed(phase, start)
+        print(report)
+        return report + "\n"
+
+    # Score the live final weights before restoring an earlier winner. Neither model needs a disk reload.
+    if save_last:
+        save(last_dir, "save_last")
+        if evald:
+            latest_report = evaluate("eval_last")
+            (last_dir / "eval_report.md").write_text(latest_report)
+            if a.keep_last:
+                (out / "eval_report_last.md").write_text(latest_report)
+    if save_best:
+        if same and save_last:
+            start = time.perf_counter()
+            shutil.copytree(last_dir / "model", out / "model", dirs_exist_ok=True)
+            elapsed("save_best", start)
+            if evald:
+                print("Best and latest are the same epoch. Reusing the evaluation report.", flush=True)
+                (out / "eval_report.md").write_text(latest_report)
+        else:
+            if log.best_weights is not None:
+                trainer.model.load_state_dict(log.best_weights)
+                log.best_weights = None
+            save(out, "save_best")
+            if evald:
+                (out / "eval_report.md").write_text(evaluate("eval_best"))
+    kept = "best epoch" if save_best else "last epoch"
+    (out / "train_meta.json").write_text(json.dumps({**meta, "kept": kept}, indent=2))
+    if a.keep_last:
+        (last_dir / "train_meta.json").write_text(json.dumps({**meta, "kept": "last epoch",
+                                                               "best_model": str(out / "model")}, indent=2))
     print(f"saved {out / 'model'}  (use: python predict_phi.py --model-dir {out / 'model'} ...)")
 
 

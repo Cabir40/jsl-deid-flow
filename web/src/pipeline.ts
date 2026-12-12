@@ -49,6 +49,8 @@ export function stageProblems(c: Config | null, stages: PStage[], i: number, cat
   const above = columnsAbove(c, stages, i), mt = modelType(c, s.model, cat);
   if (t.kinds) {
     if (!s.model?.ref) out.push("choose a model");
+    else if (s.model.kind === "rule_based" && cat && !cat.some((m) => modelKey(m) === modelKey(s.model)))
+      out.push(`Missing rule ${s.model.ref}. Import it or select a rule for this stage.`);
     else if (stages.slice(0, i).some((x) => modelKey(x.model) === modelKey(s.model))) out.push(`${s.model.ref} is used twice`);
     else if (s.model.kind === "bert" && stages.slice(0, i).some((x) => x.model?.kind === "bert")) out.push("only one ModernBERT model fits in a pipeline");
   }

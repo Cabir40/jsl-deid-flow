@@ -69,7 +69,7 @@ function PipelineTable({ list, tpls, reloadT, reload, onJob, open }: { list: Pip
   const build = (names: string[]) => api.pipeBuild(names).then((j) => { toast(names.length > 1 ? `building ${names.length} pipelines, one after another` : `building ${names[0]}`, "ok"); if (names.length === 1) onJob(j.name); setTick([]); reload(); reloadJobs(); }).catch((e) => toast(e.message, "err"));
   const copy = (name: string) => { let n = `${name}_copy`; for (let k = 2; list.some((p) => p.name === n); k++) n = `${name}_copy${k}`;
     api.pipeGet(name).then((d) => api.pipeSave({ ...d, name: n }, null)).then(() => { toast(`${n} is a copy of ${name}`, "ok"); reload(); open(n); }).catch((e) => toast(e.message, "err")); };
-  const compare = () => { write("deidflow.hand", { stage: "prediction", inputs: { pipeline: ready.map((p) => `app:pipeline:${p.name}`) }, params: { mode: "eval", output: "compare" } }, sessionStorage); go("#/stage/prediction"); };
+  const compare = () => { write("deidflow.hand", { stage: "prediction", inputs: { pipeline: ready.map((p) => `app:pipeline:${p.name}`) }, params: { mode: "eval" } }, sessionStorage); go("#/stage/prediction"); };
   const remove = async () => {
     for (const p of del!) await api.pipeDelete(p.name).then(() => { write(draftKey(p.name), null); toast(`deleted ${p.name}`); }).catch((e) => toast(e.message, "err"));
     setDel(null); setTick([]); reload(); reloadCat();
@@ -277,7 +277,14 @@ function PipelineEdit({ item, list, tpls, reloadT, onSaved, onJob }: { item: str
       for (const [n, ref] of miss) await api.libImport({ kind: "pretrained", name: n, source: { type: "jsl", ref }, relink_bert: null });
       if (miss.length) { reloadCat(); toast(`${miss.length} Models Hub models added to your list: the first build downloads them`, "ok"); }
       let n = t.key; for (let k = 2; list.some((p) => p.name === n); k++) n = `${t.key}_${k}`;
-      set({ stages: structuredClone(t.stages), example: t.example || (isNew ? "" : d.example), ...(untouched ? { name: n, description: t.description } : {}) });
+      const stages = structuredClone(t.stages);
+      if (t.key === "modernbert_rule") {
+        const hospital = stages.find((s) => s.model?.ref === "hospital_text_matcher");
+        const rules = models.filter((m) => m.kind === "rule_based");
+        if (hospital?.model && !rules.some((m) => m.ref === hospital.model?.ref) && rules.some((m) => m.ref === "hospital_text_mather"))
+          hospital.model.ref = "hospital_text_mather";
+      }
+      set({ stages, example: t.example || (isNew ? "" : d.example), ...(untouched ? { name: n, description: t.description } : {}) });
     } catch (e: any) { toast(e.message, "err"); } finally { setBusy(false); }
   };
   const from = (v: string) => {

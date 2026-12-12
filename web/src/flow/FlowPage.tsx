@@ -419,14 +419,15 @@ function FlowEditor({ edit }: { edit: boolean }) {
         nd[st.id] = { ...nd[st.id], params: { ...p_, output: out_ } };
         said.push(`${st.name}: save as ${out_}`);
       }
-      const sig = JSON.stringify(split ? [out_, kind, parts.map((x) => String(x.name).trim())] : [out, refs, p_.split || "all", pipes.length > 1 ? pipes : []]), prev = preSig.current[st.id];
+      const sig = JSON.stringify(split ? [out_, kind, parts.map((x) => String(x.name).trim())] : [out, refs, p_.split || "all", pipes]), prev = preSig.current[st.id];
       preSig.current[st.id] = sig;
-      const none = split && kind && !cur.edges.some((e) => e.source === st.id && cur.defs[e.target]?.type === "data");
-      if (!none && (prev === undefined || prev === sig)) continue;         // first look, or nothing that decides its outputs changed
+      const auto = !split && !out.trim();
+      if (auto && (!refs.length || !pipes.length || [...refs, ...pipes].some((r) => !r))) continue;
+      const have = cur.edges.filter((e) => e.source === st.id && cur.defs[e.target]?.type === "data").map((e) => e.target);
+      if (prev === sig || (prev === undefined && have.length && !auto)) continue;         // first look, or nothing that decides its outputs changed
       if (!split && ((refs.length > 1 && refs.some((r) => !r)) || (pipes.length > 1 && pipes.some((r) => !r)))) continue;   // one not picked yet
       if (split && !kind) continue;                                        // no input yet: its kind decides the outputs'
-      const want = split ? Object.values(splitOutputs(out_, parts)) : predictionOutputs(out, refs, p_.split, pipes.length > 1 ? pipes : undefined).flat();
-      const have = cur.edges.filter((e) => e.source === st.id && cur.defs[e.target]?.type === "data").map((e) => e.target);
+      const want = split ? Object.values(splitOutputs(out_, parts)) : predictionOutputs(out.trim(), refs, p_.split, pipes).flat();
       const used = new Set<string>(), free: string[] = [];
       for (const id of have) {
         const r = nd[id].ref || "";
@@ -580,6 +581,8 @@ function FlowEditor({ edit }: { edit: boolean }) {
       for (let i = 2; names.has(name); i++) name = `${n.name} copy ${i}`;
       const params = structuredClone(n.params || {}), spec = cfg?.stages[n.stage!];
       const outs = cur.edges.filter((e) => e.source === id && cur.defs[e.target]?.type === "data").map((e) => cur.defs[e.target]);
+      if (n.stage === "prediction" && !params.output && outs.length)
+        params.output = outs.length === 1 ? outs[0].ref : "prediction";
       if (params.output) {                                     // its own output name: none of its files is in use already
         const base = String(params.output);
         const clash = (o: string) => taken.has(o) || [...taken].some((t) => t && t.startsWith(`${o}_`));
@@ -1069,6 +1072,8 @@ function Inspector(p: InspProps) {
   const st = stageStatus(fx, sel);
   const miss = fx.missing(sel);
   const params = n.params || {};
+  const fields = stageFields(cfg, n.stage!).map((f) => n.stage === "prediction" && f.key === "output"
+    ? S2.predictionField(f, params, ins.map((e) => defs[e.source]).filter(Boolean)) : f);
   const roleable = isTraining(cfg, n.stage);
   // the inputs with a "use" line (a random part): training data, and a Prediction's datasets
   const usable = (s: FlowNode) => !!s.ref && (roleable ? TRAIN_DATA.includes(s.kind!) : n.stage === "prediction" && PREDICTION_INPUTS.includes(s.kind!));
@@ -1138,11 +1143,11 @@ function Inspector(p: InspProps) {
       {n.stage === "custom_pipeline" && <PipelineSec node={n} edit={edit} boxes={ins.map((e) => defs[e.source]).filter((x) => x?.type === "data")} canvas={Object.values(defs)} onStages={(v) => p.setStages(sel, v)} />}
       <div className="sec"><h4>parameters</h4>
         {edit
-          ? stageFields(cfg, n.stage!).filter((f) => f.type !== "pipeline" && shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) => {
+          ? fields.filter((f) => f.type !== "pipeline" && shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) => {
             const src = ins.map((e) => defs[e.source]).find((x) => x?.type === "data" && x.ref);
             return <FieldInput key={f.key} f={f} params={params} art={src ? { kind: src.kind!, ref: src.ref!, source: src.source || "config" } : null}
               onChange={(v) => p.updateDef(sel, { params: { ...params, [f.key]: v } }, `${sel}:${f.key}`)} />; })
-          : <div className="kv">{stageFields(cfg, n.stage!).filter((f) => f.type !== "pipeline" && shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) =>
+          : <div className="kv">{fields.filter((f) => f.type !== "pipeline" && shown(f, params, ins.map((e) => defs[e.source]?.kind))).map((f) =>
               <Fragment key={f.key}><span>{f.label.replace(/ \(.*\)$/, "")}</span><span>{params[f.key] === undefined || params[f.key] === "" ? "—" : f.optionLabels?.[params[f.key]] || (f.type === "parts" ? S2.splitParts(params).map((x) => `${x.name} ${x.pct}%`).join(" · ") : f.type === "bool" ? (params[f.key] ? "True" : "False") : f.key === "zs_labels" ? String(params[f.key]).split("\n").map((x) => x.split(":")[0].trim()).filter(Boolean).join(", ") : String(params[f.key]).slice(0, 160))}{f.key === "output" && fieldHelp(f, params) ? ` ${fieldHelp(f, params)}` : ""}</span></Fragment>)}</div>}
         {edit && d.status === "run" && <div className="note">running: changes apply to the next run</div>}
       </div>

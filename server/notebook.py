@@ -78,7 +78,8 @@ def _suffixed(flow: dict, sfx: str) -> dict:
         if st["stage"] not in S.SPECS or S.SPECS[st["stage"]]["step"] == "rule_based":   # rule sets keep their names
             continue
         out = str(p.get("output") or "").strip()
-        if not out:
+        automatic = st["stage"] == "prediction" and not out
+        if not out and not automatic:
             continue
         made = [nodes[e["to"]] for e in flow["edges"] if e["from"] == nid and nodes.get(e["to"], {}).get("type") == "data"]
         if st["stage"] == "prediction":
@@ -86,17 +87,21 @@ def _suffixed(flow: dict, sfx: str) -> dict:
                    and nodes[e["from"]]["kind"] in ("notes", "conll", "preannotation")]
             split = p.get("split", "all")
             pipes = [nodes[e["from"]] for e in flow["edges"] if e["to"] == nid and nodes.get(e["from"], {}).get("kind") in ("pipeline", "base_pipeline")]
-            pp = [n["ref"] for n in pipes] if len(pipes) > 1 else None
-            ppo = [renamed_from(n, renamed) for n in pipes] if len(pipes) > 1 else None
+            pp = [n["ref"] for n in pipes]
+            ppo = [renamed_from(n, renamed) for n in pipes]
             old = [o for x in S.prediction_outputs(out, [renamed_from(n, renamed) for n in ins], split, ppo) for o in x]
-            new = [o for x in S.prediction_outputs(out + sfx, [n["ref"] for n in ins], split, pp) for o in x]
+            if automatic:
+                p["notebook_suffix"] = sfx
+            new = [o for x in S.prediction_outputs("" if automatic else out + sfx, [n["ref"] for n in ins],
+                                                    split, pp, sfx if automatic else "") for o in x]
             ren = dict(zip(old, new))
         elif st["stage"] == "split_data":
             parts = S.parts_of(p)
             ren = {S.split_outputs(out, parts)[k]: v for k, v in S.split_outputs(out + sfx, parts).items()}
         else:
             ren = {out: out + sfx}
-        p["output"] = out + sfx
+        if not automatic:
+            p["output"] = out + sfx
         for d in made:
             if d["ref"] in ren:
                 for e in flow["edges"]:

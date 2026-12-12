@@ -51,13 +51,33 @@ rule sets' `rules.yaml` files are in git.
 | *Decision models* · **PHI leak check · PHI Guard** | Scores each masked note as a whole with a small PHI Guard model: an uploaded `phi-guard-…-onnx` folder, or a pretrained DecisionModel. The same report. |
 | *Pipelines* · **Build Pipeline** | A JSL pretrained de-id pipeline (or a saved one) as the base, optionally with a trained ModernBERT model as its NER stage, plus any number of **rule sets** as rule stages. Saved as a pipeline and tested on an example note. NER models can be merged in: yours (Train Spark NER) or pretrained ones of the JSL Models Hub, e.g. zero-shot models with the labels you list. |
 | *Pipelines* · **Custom Pipeline** | Your own de-id pipeline, annotator by annotator, without a JSL pipeline as the base. It is a list of stages, started from the default, a copy of another one or a template (Clinical NER; the 40 stages of the JSL de-id pipeline optimized v2; `stages/pipeline/custom_pipeline/templates.yaml`; any pipeline can be saved as one of your own): insert, delete or move any of them up and down, and set its inputs, output and parameters; beside the list, the same stages as a graph, where a line drawn from box to box connects them. Stages: DocumentAssembler, sentence detector, InternalDocumentSplitter, Tokenizer, NER and rule-based models (yours, or any of the JSL Models Hub by name, e.g. `ner_deid_subentity_docwise`, `ssn_parser`), ChunkMergeModel (who wins on an overlap, blackList / whiteList / replaceDict), IOBTagger, LightDeIdentification; *other parameters* takes any further parameter of an annotator. The job page lists every annotator with its columns and settings. Its page lists all your custom pipelines (definitions in `custom_pipelines/` in the app home) with status, latest F1 and the flows that use them: new, edit, test on a text, build, duplicate, delete; tick several to build them one after another or to compare them in Prediction. **Notebook**: how to use the pipeline, how it is built (every annotator as code, with the rules of its rule-based models), and each stage's rule file and model to download; the notebooks run without the app. **⬇ Pipeline**: the saved Spark pipeline, with its ModernBERT model. |
-| *Pipelines* · **Prediction** | Runs one or more pipelines over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; a sample of each dataset (`25%`, `300` notes). Each pipeline × dataset gets its own output. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels, at **token level** (the numbers of sklearn's `classification_report` over every token; switches in the report: include the label O, include the B- / I- tags; both off by default) or at **chunk level** (same label, any overlap; found and leaked chunks): a **pipelines × datasets** table, the labels × pipelines per dataset, a **classification report** (per label, PHI or not, micro / macro / weighted averages) and the **confusion matrices** of the pipelines side by side, with every miss and false positive shown in its text. **⬇ tokens.csv** holds every token with its ground-truth and predicted label. **⬇ Excel** downloads the whole report as one workbook (numbers and labels only, no note text). A label map aligns the label sets; map a label to `O` to leave it out of the scores. |
+| *Pipelines* · **Prediction** | Runs one or more pipelines over one or more datasets (notes, CoNLL files or pre-annotations), batch by batch, resumable; split all or test / train; a sample of each dataset (`25%`, `300` notes). Each dataset and pipeline pair defaults to `<data_name>_pred_<pipeline_name>`. Clear **Save as** to restore automatic naming. Mode **prediction + evaluation** also scores the predictions against a CoNLL's or pre-annotation's labels, at **token level** (the numbers of sklearn's `classification_report` over every token; switches in the report: include the label O, include the B- / I- tags; both off by default) or at **chunk level** (same label, any overlap; found and leaked chunks): a **pipelines × datasets** table, the labels × pipelines per dataset, a **classification report** (per label, PHI or not, micro / macro / weighted averages) and the **confusion matrices** of the pipelines side by side, with every miss and false positive shown in its text. **⬇ tokens.csv** holds every token with its ground-truth and predicted label. **⬇ Excel** downloads the whole report as one workbook (numbers and labels only, no note text). A label map aligns the label sets; map a label to `O` to leave it out of the scores. |
 | **View data** | Any notes file, CoNLL or pre-annotation, note by note, with its labels highlighted; search and label filter. |
 | **Data & models · All jobs · Config** | What is imported and made, every job with its log, the settings and credentials. |
 
 The round: **(Rule-based models →) Build Pipeline → Prediction → Code filter → Train ModernBERT → a new model → the next
 Build Pipeline**;
 the PHI leak check and Prediction's evaluation mode check any step.
+
+### ModernBERT training controls
+
+**Save latest model** defaults to True and **Save best model** defaults to False. Enable at least one.
+The selected model goes to `models/bert/<name>/model`. When both are enabled, the best model uses that path
+and the latest goes to `models/bert/<name>_last/model`.
+
+Validation runs each epoch. Selecting best keeps the winning weights in CPU memory until training ends.
+Adding an eval dataset scores each selected model after training. If the same epoch wins both, one evaluation
+serves both reports. Leave eval empty to skip final scoring. The job report shows times by phase.
+
+### ModernBERT pipeline templates
+
+In **Custom Pipeline → New pipeline**, choose `modernbert` (7 stages) or `modernbert_rule` (13 stages).
+Select the ModernBERT model at stage 4 and give the pipeline a new name. Both templates produce `ner_chunk`, `masked` and `ner_label`.
+The rule template uses the five bundled regex matchers plus your hospital text matcher (`hospital_text_matcher` or `hospital_text_mather`).
+If that dictionary is missing, import it or select your hospital text matcher at stage 5 before building.
+
+In **Build Pipeline**, choosing a saved pipeline with a ModernBERT converter named `ner_deid_modernbert` and a new model replaces just that converter.
+Leave the extra NER and rule inputs empty to keep the existing stages.
 
 ### Generate CoNLL from Annotation Lab
 

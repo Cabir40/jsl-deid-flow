@@ -3,11 +3,12 @@
 params: base (model name) + base_path, train / eval: [{name, path, kind, use}] (CoNLLs from config.yaml, the library or
         the app's cleaned CoNLLs; plain names = config.yaml data.conll; kind preannotation: a Prediction's output, made
         a CoNLL first as the Code filter stage does (steps/preconll.py); use: 25% | 300 notes, a random part), label_map ({data label: model label | O}, applied to copies
-        of the CoNLLs in the job folder before training), epochs, lr, batch, max_len, seed, threads, output
+        of the CoNLLs in the job folder before training), epochs, lr, batch, max_len, seed, threads, output, save_last, save_best
 """
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 
 from steps.common import VENDOR, C, load_job, run
@@ -84,8 +85,13 @@ if P.get("label_map"):                                   # the training stage's 
     (data / "label_map.json").write_text(json.dumps({"map": m, "files": done, "model": msum}, indent=1))
 cmd = [sys.executable, VENDOR / "finetune_phi.py", "--base", base, "--out", out,
        "--train", *train_paths,
-       "--epochs", P["epochs"], "--lr", P["lr"], "--bs", P["batch"], "--max-len", P["max_len"], "--seed", P["seed"],
-       "--keep-last", C.place(cfg, "bert", f"{P['output']}_last")]          # the last epoch too: models/bert/<name>_last
+       "--epochs", P["epochs"], "--lr", P["lr"], "--bs", P["batch"], "--max-len", P["max_len"], "--seed", P["seed"]]
+save_best = P.get("save_best", False)
+if save_best:
+    cmd.append("--save-best")
+last = C.place(cfg, "bert", f"{P['output']}_last") if save_best and P.get("save_last", True) else None
+if last:
+    cmd += ["--keep-last", last]
 if P.get("eval"):
     cmd += ["--eval", *eval_paths]
 threads = int(P.get("threads") or 0) or (os.cpu_count() or 1)   # torch CPU threads; 0 = every vCPU
@@ -95,11 +101,17 @@ for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 print("command:\n  " + " ".join(str(c) for c in cmd), f"\n  CPU threads: {threads}" + (" (every vCPU)" if not P.get("threads") else "") + "\n",
       flush=True)
 run(cmd)
+# Keep this job's results available when a later experiment reuses the output name.
+shutil.copyfile(out / "train_meta.json", job / "train_meta.json")
+if eval_paths:
+    for name in ("eval_report.md", "eval_report_last.md"):
+        if (out / name).is_file():
+            shutil.copyfile(out / name, job / name)
 try:                                                     # keep what the app knows about it (info panels)
     from server import datainfo as _DI
     _DI.info(cfg, "bert", out / "model")
-    if (C.place(cfg, "bert", f"{P['output']}_last") / "model").exists():
-        _DI.info(cfg, "bert", C.place(cfg, "bert", f"{P['output']}_last") / "model")
+    if last:
+        _DI.info(cfg, "bert", last / "model")
 except Exception as _e:                                   # noqa: BLE001
     print("info:", _e, flush=True)
 print("\nDONE ->", out)

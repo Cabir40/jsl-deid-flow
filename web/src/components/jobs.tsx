@@ -369,6 +369,9 @@ export function TrainingResults({ job, running }: { job: string; running: boolea
   if (!r) return null;
   const best = r.evals.length ? r.evals.reduce((a, b) => ((b.f1 ?? 0) > (a.f1 ?? 0) ? b : a)) : null;
   const m = r.meta;
+  const latest = m?.kept === "last epoch";
+  const phases = { training: "Training incl. validation", prepare_eval: "Prepare evaluation", save_last: "Save latest",
+    eval_last: "Evaluate latest", save_best: "Save best", eval_best: "Evaluate best" };
   const f = (x: number | null | undefined, d = 3) => (x == null ? "—" : x.toFixed(d));
   return (
     <>
@@ -381,7 +384,7 @@ export function TrainingResults({ job, running }: { job: string; running: boolea
       </div>
       <div className="grid2e">
         <div className="card">
-          <header><span className="t">Evaluations</span><span className="m">{r.eval_files.length ? `dev split + held-out ${r.eval_files.join(", ")}` : "dev split held out from the training data (no eval CoNLL given)"}</span></header>
+          <header><span className="t">Validation by epoch</span><span className="m">Dev split from training data</span></header>
           {!r.evals.length ? <div className="empty">no evaluation yet (one per epoch)</div> :
             <table><thead><tr><th>epoch</th><th>step</th><th>eval loss</th><th>tok P</th><th>tok R</th><th>tok F1</th></tr></thead>
               <tbody>{r.evals.map((e) => (
@@ -394,7 +397,7 @@ export function TrainingResults({ job, running }: { job: string; running: boolea
           <header><span className="t">Model</span><span className="m">{r.model.ready ? `${r.model.size_mb} MB · ready` : running ? "being trained" : "not saved"}</span></header>
           <div className="body">
             <div className="kv">
-              <span>saved as</span><span>{r.output}{m?.best_epoch != null && <span className="dim"> · the best epoch ({f(m.best_epoch, 2)}, dev tok F1 {f(m.best_dev_tok_f1)})</span>}</span><span>folder</span><span>{r.model.path}</span>
+              <span>saved as</span><span>{r.output}{m?.best_epoch != null && <span className="dim"> · {latest ? "latest" : "best"} epoch ({f(latest ? m.last_epoch : m.best_epoch, 2)}, dev tok F1 {f(latest ? m.last_dev_tok_f1 : m.best_dev_tok_f1)})</span>}</span><span>folder</span><span>{r.model.path}</span>
               {r.last?.ready && <><span>last epoch</span><span><b>{r.last.name}</b><span className="dim"> · epoch {f(r.last.epoch, 2)}, dev tok F1 {f(r.last.dev_f1)}{r.last.epoch === m?.best_epoch ? " · the same epoch as the best" : ""} · its own ModernBERT model</span></span></>}
               {m && <><span>base</span><span>{m.base}</span><span>train data</span><span>{(m.train || []).join(", ")}</span>
                 <span>epochs · lr · batch</span><span>{m.epochs} · {m.lr} · {m.bs}</span></>}
@@ -413,10 +416,15 @@ export function TrainingResults({ job, running }: { job: string; running: boolea
           </div>
         </div>
       </div>
-      {r.report.length > 0 && <div className="card mt"><header><span className="t">Per label · held-out eval</span><span className="m">eval_report.md · span level</span></header>
+      {m?.timings_s && <div className="card mt">
+        <header><span className="t">Time by phase</span><span className="m">{m.final_eval === "skip" ? "Final evaluation skipped" : !m.eval_docs ? "No evaluation data" : `Final evaluation on ${r.eval_files.join(", ")}`}</span></header>
+        <div className="body kv">{Object.entries(phases).map(([key, title]) =>
+          <Fragment key={key}><span>{title}</span><span>{m.reused_eval && key === "eval_best" ? "Same epoch, reused latest score" : m.timings_s[key] == null ? "Skipped" : `${m.timings_s[key].toFixed(2)} s`}</span></Fragment>)}</div>
+      </div>}
+      {[r.report, m?.reused_eval ? [] : r.last_report || []].map((rows, i) => rows.length > 0 && <div key={i} className="card mt"><header><span className="t">Final evaluation · {m?.reused_eval ? "Best and latest" : i || latest ? "Latest" : "Best"} model</span><span className="m">{r.eval_files.join(", ")} · span level</span></header>
         <table><thead><tr><th>label</th><th>support</th><th>found</th><th>recall</th><th>precision</th><th>F1</th></tr></thead>
-          <tbody>{r.report.map((x) => <tr key={x.label} className={x.label === "all" ? "sel" : ""}><td className="mono">{x.label}</td><td className="mono">{x.support}</td><td className="mono">{x.found}</td>
-            <td className="mono">{x.r}</td><td className="mono">{x.p}</td><td className="mono">{x.f1}</td></tr>)}</tbody></table></div>}
+          <tbody>{rows.map((x) => <tr key={x.label} className={x.label === "all" ? "sel" : ""}><td className="mono">{x.label}</td><td className="mono">{x.support}</td><td className="mono">{x.found}</td>
+            <td className="mono">{x.r}</td><td className="mono">{x.p}</td><td className="mono">{x.f1}</td></tr>)}</tbody></table></div>)}
       {r.loss.length > 1 && <div className="card mt"><div className="body"><Chart title="train loss by step" value={f(r.loss[r.loss.length - 1][1], 4)}><Spark pts={r.loss} color="#f2b441" /></Chart></div></div>}
     </>
   );

@@ -11,7 +11,7 @@ inputs:
   - {key: rules, kinds: [rule_based], min: 0, max: 99}
 fields:
   - {key: mode, label: with a ModernBERT model, type: select, options: [replace, keep_zero_shot], default: replace,
-     help: "replace: the base's NER block → ModernBERT · keep_zero_shot: ModernBERT + the base's zero-shot NER"}
+     help: "If the base already has ModernBERT, only that stage changes. Otherwise replace swaps the NER block and keep_zero_shot retains zero-shot NER."}
   - {key: min_conf, label: ModernBERT min confidence, type: float, default: 0, help: "drop ModernBERT spans below it; 0 = keep all"}
   - key: zs_labels
     label: "zero-shot models: labels to find (one per line, LABEL: description)"

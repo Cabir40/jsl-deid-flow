@@ -100,7 +100,7 @@ export interface EvalError { status: string; doc_id: string; start: number; end:
 export interface TrainingReport {
   output: string; dir: string; evals: { step: number; epoch: number | null; loss: number | null; p: number | null; r: number | null; f1: number | null }[];
   loss: [number, number][]; train: { runtime_s?: number; train_loss?: number; steps?: number }; meta: any;
-  report: { label: string; support: string; found: string; r: string; p: string; f1: string }[]; eval_files: string[];
+  report: { label: string; support: string; found: string; r: string; p: string; f1: string }[]; last_report?: TrainingReport["report"]; eval_files: string[];
   model: { path: string; ready: boolean; size_mb: number; entities: string[]; new_labels: string[] };
   /** the last epoch's model, saved as its own ModernBERT model <output>_last (the output keeps the best epoch) */
   last: { name: string; path: string; ready: boolean; epoch: number | null; dev_f1: number | null } | null;

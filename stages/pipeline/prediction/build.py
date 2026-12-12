@@ -6,12 +6,17 @@ from deidflow import config as C
 NO_GROUND_TRUTH = "evaluation needs ground truth: notes have none, connect a CoNLL or a pre-annotation (or switch to prediction only)"
 
 
-def prediction_outputs(out: str, refs: list[str], split: str, pipes: list[str] | None = None) -> list[list[str]]:
-    """a Prediction stage's output names, per dataset (same rule as web/src/stages.ts predictionOutputs): one dataset ->
-    <out> (split test_train: <out>_test, <out>_train); several -> <out>_<dataset> (+ _test / _train). Several pipelines:
-    one list per pipeline and dataset (pipeline after pipeline), each named <out>_<pipeline>[_<dataset>][_test / _train]"""
-    outs = [out] if len(pipes or []) <= 1 else [f"{out}_{p}" for p in pipes]
-    bases = [o if len(refs) <= 1 else f"{o}_{r}" for o in outs for r in (refs or [""])]
+def prediction_outputs(out: str, refs: list[str], split: str, pipes: list[str] | None = None,
+                       suffix: str = "") -> list[list[str]]:
+    """One name per pipeline and dataset. A custom prefix keeps the original naming convention."""
+    bases = []
+    for pipe in pipes or [""]:
+        for ref in refs or [""]:
+            if not out:
+                bases.append(f"{ref}_pred_{pipe}{suffix}")
+            else:
+                prefix = f"{out}_{pipe}" if len(pipes or []) > 1 else out
+                bases.append(f"{prefix}_{ref}" if len(refs) > 1 else prefix)
     return [[f"{b}_test", f"{b}_train"] if split == "test_train" else [b] for b in bases]
 
 
@@ -42,8 +47,6 @@ def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict,
     pnames = [a["ref"] for a in pips]
     if len(set(pnames)) < len(pnames):
         raise ValueError("the same pipeline is connected twice")
-    if not out:
-        raise ValueError("save as: a name is needed")
     refs = [a["ref"] for a in data]
     dup = sorted({r for r in refs if refs.count(r) > 1})
     if dup:
@@ -53,7 +56,14 @@ def build(cfg: dict, inputs: dict, P: dict, out: str, spec: dict) -> tuple[dict,
             raise ValueError(f"{a['ref']}: no file for this {a['kind']}")
     split, ev = P.get("split", "all"), P.get("mode") == "eval"
     multi = len(pips) > 1
-    names = prediction_outputs(out, refs, split, pnames if multi else None)   # pipeline after pipeline, dataset after dataset
+    suffix = P.get("notebook_suffix", "")
+    names = prediction_outputs(out, refs, split, pnames, suffix)
+    if not out:
+        from server.stages import OUT_NAME_RE
+        flat = [name for group in names for name in group]
+        if any(not OUT_NAME_RE.fullmatch(name) for name in flat) or len(set(flat)) != len(flat):
+            raise ValueError("Automatic output names must be valid and unique. Enter a shorter custom name in Save as.")
+        out = f"{refs[0]}_pred_{pnames[0]}{suffix}"
 
     def outs_of(i):                                      # dataset i's outputs: {part: name}, or per pipeline
         one = lambda o: dict(zip(["test", "train"], o)) if split == "test_train" else {"all": o[0]}   # noqa: E731

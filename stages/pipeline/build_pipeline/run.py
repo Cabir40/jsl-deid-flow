@@ -1,6 +1,7 @@
 """Teacher pipeline job: a de-id base pipeline (JSL pretrained, or a saved pipeline) + (optional) a trained ModernBERT
 PHI NER model as its NER stage; saved to models/pipelines/<output> and tested on an example note.
 
+A saved pipeline already producing ner_deid_modernbert keeps every stage except that converter.
 With a model (as notebooks 02.3 / 04.3 / 04.5):
   replace          the base's NER block (stages 4 .. its NER merger: embeddings, NER models, converters, zero-shot) is
                    replaced by ModernBERT + a copy of the merger that reads only ModernBERT   (04.3 / 04.5 bert_pipeline)
@@ -28,7 +29,7 @@ import json
 import re
 import time
 
-from steps.bertstage import bert_stage
+from steps.bertstage import COL, bert_stage
 from steps.common import EXAMPLE_NOTE, C, load_job, rule_approach, save_json, start_spark, text_df
 
 job, P, cfg = load_job()
@@ -50,7 +51,16 @@ def out_col(st):
     return st.getOutputCol() if st.hasParam("outputCol") else None
 
 
-if model:
+existing = [i for i, st in enumerate(stages) if out_col(st) == COL] if model else []
+if existing:
+    if len(existing) != 1 or type(stages[existing[0]]).__name__ != "AnnotationConverter":
+        raise SystemExit(f"Expected a single ModernBERT AnnotationConverter producing {COL}")
+    index = existing[0]
+    text_col = stages[index].getInputCol()
+    stages[index] = bert_stage(cfg, model, P.get("min_conf"), text_col)
+    pm = PipelineModel(stages=stages)
+    print(f"Replaced ModernBERT at stage {index + 1} ({text_col} -> {COL}). Kept all other stages.", flush=True)
+elif model:
     head = [out_col(st) for st in stages[:4]]
     if head != ["document", "splitter", "token", "token_doc"]:
         raise SystemExit(f"unexpected base: stages 0-3 make {head}, not document / splitter / token / token_doc")

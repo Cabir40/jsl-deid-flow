@@ -30,9 +30,8 @@ const FIELD_HOOKS: Record<string, Record<string, Partial<Field>>> = {
       : "every note of each dataset") + " · in the Flow, the \"use\" line under a dataset sets its own part (25% or 300) and wins" },
     split: { helpFn: (p) => p.split === "test_train" ? "the notes are split; both parts are pre-annotated, one after the other" : "every note, no split" },
     repartition: { helpFn: (p) => Number(p.repartition) > 0 ? `${p.repartition} Spark partitions per batch` : "auto: config.yaml spark.repartition (2 × CPUs)" },
-    output: { helpFn: (p) => (p.split === "test_train" ? `→ ${p.output || "…"}_test and ${p.output || "…"}_train` : `→ ${p.output || "…"}`)
-      + ` · several datasets: one output each, ${p.output || "…"}_<dataset>${p.split === "test_train" ? "_test / _train" : ""}`
-      + ` · several pipelines: each one over each dataset, ${p.output || "…"}_<pipeline>_…` },
+    output: { helpFn: (p) => (p.output ? "Custom name" : "Automatic name for each dataset and pipeline")
+      + (p.split === "test_train" ? " with _test and _train suffixes" : "") },
   },
 };
 
@@ -66,8 +65,6 @@ export function stagePage(c: Config | null, stage: string): { title: string; blu
   return s ? { title: s.title || s.label, blurb: s.blurb } : null;
 }
 
-/** a Prediction stage's output names per dataset (same rule as server/stages.py prediction_outputs): one dataset ->
- *  <out> (test - train: <out>_test, <out>_train); several -> <out>_<dataset> (+ _test / _train) */
 export type SplitPart = { name: string; pct: number | string };
 /** a Data splitter's parts (same rule as stages/data/split_data/build.py parts_of): older settings have test % and dev % */
 export function splitParts(p: Record<string, any>): SplitPart[] {
@@ -83,14 +80,26 @@ export function splitOutputs(out: string, parts: SplitPart[]): Record<string, st
     return [n, ["train", "test", "dev"].includes(n) ? `${out}_${n}` : `${out}_part_${n}`];
   }));
 }
-/** a Prediction's output names (same rule as server/stages.py prediction_outputs); several pipelines: one list per
- *  pipeline and dataset, <out>_<pipeline>[_<dataset>][_test / _train] */
-export function predictionOutputs(out: string, refs: string[], split?: string, pipes?: string[]): string[][] {
-  const outs = (pipes || []).length <= 1 ? [out] : pipes!.map((p) => `${out}_${p}`);
-  const bases = outs.flatMap((o) => (refs.length <= 1 ? [o] : refs.map((r) => `${o}_${r}`)));
+/** Match stages/pipeline/prediction/build.py, in pipeline then dataset order. */
+export function predictionOutputs(out: string, refs: string[], split?: string, pipes: string[] = []): string[][] {
+  if (!out && (!refs.length || !pipes.length || [...refs, ...pipes].some((v) => !v))) return [];
+  const bases = (pipes.length ? pipes : [""]).flatMap((pipe) => {
+    const prefix = pipes.length > 1 ? `${out}_${pipe}` : out;
+    return (refs.length ? refs : [""]).map((ref) =>
+      !out ? `${ref}_pred_${pipe}` : refs.length > 1 ? `${prefix}_${ref}` : prefix);
+  });
   return bases.map((b) => (split === "test_train" ? [`${b}_test`, `${b}_train`] : [b]));
 }
 export const PREDICTION_INPUTS = ["notes", "conll", "preannotation"];
+
+export function predictionField(f: Field, params: Record<string, any>, inputs: { kind?: string; ref?: string }[]): Field {
+  const refs = inputs.filter((a) => PREDICTION_INPUTS.includes(a.kind || "")).map((a) => a.ref || "");
+  const pipes = inputs.filter((a) => ["pipeline", "base_pipeline"].includes(a.kind || "")).map((a) => a.ref || "");
+  const names = predictionOutputs((params.output || "").trim(), refs, params.split, pipes).flat();
+  if (!names.length) return f;
+  const placeholder = refs.length === 1 && pipes.length === 1 ? `${refs[0]}_pred_${pipes[0]}` : f.placeholder;
+  return { ...f, placeholder, helpFn: () => "→ " + names.slice(0, 4).join(", ") + (names.length > 4 ? ` + ${names.length - 4} more` : "") };
+}
 
 export const conllName = (file: string) => (file.trim().split("/").pop() || "").replace(/\.json$/i, "");
 

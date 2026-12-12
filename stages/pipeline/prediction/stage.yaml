@@ -16,7 +16,7 @@ fields:
      show_if: {split: [test_train, test, train]},
      help: "share of the notes in the test part; train = the rest (0.25 → 25% test, 75% train)"}
   - {key: repartition, label: "partitions (0 = auto)", type: int, default: 0}
-  - {key: output, label: "save as (data/preannotation/…)", type: text, default: pred_new}
+  - {key: output, label: "save as (data/preannotation/…)", type: text, default: "", placeholder: "<data_name>_pred_<pipeline_name>"}
 blurb: >
   A pipeline labels notes, a CoNLL (its text rebuilt from the tokens) or a pre-annotation, batch by batch. Every
   finished batch is saved at once; the same output name continues at the first missing batch. Mode prediction +
