@@ -10,6 +10,10 @@ fields:
      option_labels: {prefer_gold: "Gold if available, otherwise last completion", gold_only: "Gold only", latest: "Last completed annotation"}}
   - {key: pos, label: POS tags, type: select, options: [clinical, none], default: clinical,
      option_labels: {clinical: "Clinical POS (Spark NLP)", none: "X placeholders (no Spark)"}}
+  - {key: slash_mode, label: Slash tokenization, type: select, options: [keep, split], default: keep,
+     default_from: defaults.conll_generator.slash_mode,
+     option_labels: {keep: "Keep 2/22/17 and A/B together", split: "Split at every slash"},
+     help: "Spaces and annotation boundaries always separate tokens."}
   - {key: sentences, label: Sentence breaks, type: select, options: [lines, document], default: lines,
      option_labels: {lines: "Line breaks outside annotated spans", document: "One sentence per task"}}
   - {key: excluded, label: "Exclude labels (comma separated)", type: text, default: ""}

@@ -88,6 +88,10 @@ filename by default (`result_v5.json` becomes `result_v5.conll`). To rename it, 
 available, otherwise the last completed annotation in export order. Choose **Gold only** to require a reviewed annotation.
 The converter counts and skips verified whitespace-only spans and stops on mismatched offsets or conflicting overlaps. It keeps an
 entity intact across an input line break. Documents are sorted by numeric task ID, retaining their original IDs and sentence order.
+**Slash tokenization** keeps `2/22/17` and `A/B` as single tokens by default. Spaces, annotation boundaries and
+surrounding punctuation still separate tokens. Choose **Split at every slash** for the previous behavior,
+set `defaults.conll_generator.slash_mode` to `split` in `config.yaml` for the app default, or pass `--slash-mode split` on the CLI.
+
 Clinical POS uses Spark NLP for Healthcare's `pos_clinical` model for both middle columns. Choose **X placeholders** or
 pass `--pos none` for Python-only conversion.
 

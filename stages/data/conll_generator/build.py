@@ -1,7 +1,7 @@
 """Prepare a CoNLL Generator job from a library export or a local JSON file."""
 from pathlib import Path
 
-from steps.alab_conll import SELECTIONS
+from steps.alab_conll import SELECTIONS, TOKEN_PATTERNS
 
 
 def local_export(value: str) -> dict:
@@ -30,8 +30,12 @@ def build(cfg: dict, inputs: dict, params: dict, out: str, spec: dict) -> tuple[
     pos = params.get("pos") or "clinical"
     if pos not in ("clinical", "none"):
         raise ValueError("invalid POS mode")
+    default_mode = ((cfg.get("defaults") or {}).get("conll_generator") or {}).get("slash_mode", "keep")
+    slash_mode = params.get("slash_mode") or default_mode
+    if slash_mode not in TOKEN_PATTERNS:
+        raise ValueError("invalid slash mode")
     if not out:
         raise ValueError("save as: a name is needed")
-    return {"path": path, "pos": pos, "output": out, "selection": selection, "sentences": sentences,
+    return {"path": path, "pos": pos, "slash_mode": slash_mode, "output": out, "selection": selection, "sentences": sentences,
             "excluded": str(params.get("excluded") or "").split(","),
             "replace": params.get("replace") == "replace"}, f"Generate CoNLL from {artifact['ref']}"

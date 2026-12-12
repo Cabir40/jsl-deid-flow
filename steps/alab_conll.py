@@ -10,7 +10,10 @@ from tempfile import NamedTemporaryFile
 
 from steps.conllio import DOC
 
-TOKEN = re.compile(r"\w+(?:['’]\w+)*|[^\w\s]")
+TOKEN_PATTERNS = {
+    "keep": re.compile(r"\w+(?:['’/]\w+)*|[^\w\s]"),
+    "split": re.compile(r"\w+(?:['’]\w+)*|[^\w\s]"),
+}
 LINE_BREAK = re.compile(r"[\r\n\u0085\u2028\u2029]")
 SELECTIONS = ("prefer_gold", "gold_only", "latest")
 
@@ -86,16 +89,17 @@ def spans_for(text, result, excluded):
     return spans, utf16, whitespace_spans
 
 
-def tagged_tokens(text, spans):
+def tagged_tokens(text, spans, slash_mode="keep"):
     """Tokenize disjoint unlabeled and labeled ranges using their original offsets."""
+    pattern = TOKEN_PATTERNS[slash_mode]
     cursor = 0
     for entity, (start, end, label) in enumerate(spans):
-        for token in TOKEN.finditer(text, cursor, start):
+        for token in pattern.finditer(text, cursor, start):
             yield token, "O", None
-        for i, token in enumerate(TOKEN.finditer(text, start, end)):
+        for i, token in enumerate(pattern.finditer(text, start, end)):
             yield token, ("I-" if i else "B-") + label, entity
         cursor = end
-    for token in TOKEN.finditer(text, cursor):
+    for token in pattern.finditer(text, cursor):
         yield token, "O", None
 
 
@@ -147,8 +151,10 @@ def write_batch(handle, batch, pipeline):
 
 
 def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="lines", excluded=(), replace=False, progress=None,
-            pos="clinical", cfg=None) -> dict:
+            pos="clinical", cfg=None, slash_mode="keep") -> dict:
     """Write one document per completed task and publish the output only after validation."""
+    if slash_mode not in TOKEN_PATTERNS:
+        raise ValueError("invalid slash mode")
     if pos not in ("clinical", "none"):
         raise ValueError("invalid POS mode")
     if selection not in SELECTIONS or sentences not in ("lines", "document"):
@@ -189,7 +195,7 @@ def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="l
                         raise ValueError("missing data.text or data.longText")
                     spans, utf16, whitespace_spans = spans_for(text, completion["result"], excluded)
                     counts["whitespace_spans_skipped"] += whitespace_spans
-                    tokens = tagged_tokens(text, spans)
+                    tokens = tagged_tokens(text, spans, slash_mode)
                     first = next(tokens, None)
                     if first is None:
                         counts["skipped"] += 1
@@ -248,12 +254,14 @@ def main():
     parser.add_argument("--selection", choices=SELECTIONS, default="prefer_gold")
     parser.add_argument("--sentences", choices=("lines", "document"), default="lines")
     parser.add_argument("--pos", choices=("clinical", "none"), default="clinical")
+    parser.add_argument("--slash-mode", choices=TOKEN_PATTERNS, default="keep",
+                        help="keep 2/22/17 and A/B together (default) or split at every slash")
     parser.add_argument("--exclude", action="append", default=[], metavar="LABEL")
     parser.add_argument("--replace", action="store_true")
     args = parser.parse_args()
     try:
         summary = convert(args.input, args.output, selection=args.selection, sentences=args.sentences,
-                          pos=args.pos, excluded=args.exclude, replace=args.replace)
+                          pos=args.pos, slash_mode=args.slash_mode, excluded=args.exclude, replace=args.replace)
     except (ValueError, OSError) as exc:
         parser.exit(1, f"Error: {exc}\n")
     print(json.dumps(summary))

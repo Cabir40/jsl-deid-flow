@@ -46,6 +46,8 @@ models:
   guard: ""                     # "" = the newest guard model in the library
 
 defaults:                       # starting values of the forms
+  conll_generator:
+    slash_mode: keep            # keep 2/22/17 and A/B together, or split at every slash with "split"
   preannotation:
     batch_size: auto            # notes per batch (each one saved at once); auto = 2 x CPUs, so a batch keeps every CPU busy; 0 = no batches, every note at once
     sample_n: 20                # 0 = every note
