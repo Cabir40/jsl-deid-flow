@@ -12,7 +12,8 @@ For each table:
                parquet already in <extract_dir>/<TABLE>/.
   2. de-identify batch by batch (batching.py: files grouped by data_<a>_<b>; a batch with _SUCCESS is done, so a re-run continues):
                structured columns with StructuredDeidentification (the map's value is the entity, "" keeps the column),
-               free_text columns through the NLP pipeline -> <COLUMN>_DEID (the original column is dropped)
+               free_text columns through the NLP pipeline -> <COLUMN>_OBFUSCATED and <COLUMN>_MASKED in both mode
+               or <COLUMN>_DEID in single-output mode (the original column is dropped)
                -> <target>/<TABLE>.parquet/<batch>/
 A column in the data but not in the map stops its table: a new column never passes through unchecked.
 
@@ -24,7 +25,7 @@ config.json (paths relative to the config file's folder):
   extract_dir        where the extracted parquet goes;  target: where the de-identified tables go (local path, gs://, s3a://, abfss://)
   mapping            {TABLE: {COLUMN: action}}: "" keep, "free_text" the pipeline, any other a StructuredDeidentification entity
   tables             the tables to run (empty: every table of the mapping)
-  pipeline           {path, text_col: obfuscated | masked, bert_model, bert_utils}: bert_* re-point a ModernBERT stage (bundles)
+  pipeline           {path, text_col: both | obfuscated | masked, bert_model, bert_utils}: bert_* re-point a ModernBERT stage (bundles)
   deid               {seed, days, seconds, ref_source, unnormalized_date_mode};  files_per_batch (0: one batch per file group)
   blob_to_text       RTF / XML / HTML -> plain text before the pipeline (text_utils.py)
   spark              {master, driver_memory, params}: used when no Spark session is running yet (spark-submit / Dataproc: theirs)
@@ -229,15 +230,42 @@ def load_pipeline(cfg):
     return PipelineModel.load(path), pc.get("text_col") or "obfuscated"
 
 
+def text_outputs(col, mode):
+    """Pipeline annotation columns and their corresponding table column names."""
+    if mode == "both":
+        return {"obfuscated": f"{col}_OBFUSCATED", "masked": f"{col}_MASKED"}
+    return {mode: f"{col}_DEID"}
+
+
+def quote_col(col):
+    return "`" + col.replace("`", "``") + "`"
+
+
 def run_deid_pipeline(pipe, text_col, df, col_list):
-    """your run_deid_pipeline: each column becomes `text`, the pipeline runs, its output's first result is <col>_DEID"""
+    """Run the pipeline once per free-text column and keep the requested outputs."""
+    taken = {c.casefold() for c in df.columns}
     for col in col_list:
-        df = df.withColumnRenamed(col, "text")
-        keep = [c for c in df.columns if c != "text"]
-        res = pipe.transform(df)
-        if text_col not in res.columns:
-            raise SystemExit(f"Error: the pipeline makes no `{text_col}` column (it has {', '.join(res.columns)}): set pipeline.text_col")
-        df = res.selectExpr(*[f"`{c}`" for c in keep], f"{text_col}.result[0] as `{col}_DEID`")
+        for out in text_outputs(col, text_col).values():
+            if out.casefold() in taken:
+                raise SystemExit(f"Error: the de-identification output column `{out}` already exists")
+            taken.add(out.casefold())
+    saved_text = "_deid_input_text"
+    while saved_text.casefold() in taken:
+        saved_text += "_"
+    for col in col_list:
+        # The pipeline expects `text`. Preserve an unrelated input column of that name.
+        original_text = next((c for c in df.columns if c != col and c.casefold() == "text"), None)
+        if original_text:
+            df = df.withColumnRenamed(original_text, saved_text)
+        keep = [quote_col(c) for c in df.columns if c != col]
+        res = pipe.transform(df.withColumnRenamed(col, "text"))
+        outputs = text_outputs(col, text_col)
+        missing = [name for name in outputs if name not in res.columns]
+        if missing:
+            raise SystemExit(f"Error: the pipeline is missing free-text output(s): {', '.join(missing)}. Check the pipeline or select another free-text output.")
+        df = res.selectExpr(*keep, *(f"{quote_col(name)}.result[0] as {quote_col(out)}" for name, out in outputs.items()))
+        if original_text:
+            df = df.withColumnRenamed(saved_text, original_text)
     return df
 
 
@@ -267,7 +295,7 @@ def deidentify(spark, cfg, tables_plan, pipe, text_col, df_of=None):
         (t, _src, column_map, free), = tables_plan
         return one(df_of, column_map, free, obfuscator(column_map))
 
-    from batching import make_batches, pending_batches
+    from batching import is_done, make_batches, pending_batches
     target = cfg.p("target")
     repart = int((cfg.get("spark") or {}).get("repartition") or 0) or 2 * (os.cpu_count() or 2)
     report = []
@@ -277,6 +305,14 @@ def deidentify(spark, cfg, tables_plan, pipe, text_col, df_of=None):
         if "://" not in out:
             os.makedirs(out, exist_ok=True)
         batches = make_batches(str(src), out, int(cfg.get("files_per_batch") or 0) or None)
+        if free and text_col == "both" and "://" not in out:
+            import pyarrow.parquet as pq
+            expected = {name for c in free for name in text_outputs(c, text_col).values()}
+            for batch in batches:
+                if is_done(batch):
+                    part = next(Path(batch["out"]).glob("part-*.parquet"), None)
+                    if part is None or not expected.issubset(pq.ParquetFile(part).schema_arrow.names):
+                        raise SystemExit(f"Error: {out} has completed batches without both free-text outputs. Choose a new target folder.")
         todo = pending_batches(batches) if "://" not in out else batches
         log(f"\n== {t}: {len(column_map)} structured column(s), {len(free)} free text · {len(batches)} batch(es), {len(todo)} to run")
         obf, rows = obfuscator(column_map), 0
@@ -303,7 +339,17 @@ def sample_rows(cfg, table, n):
     src = Path(cfg.p("extract_dir")) / table
     files = sorted(src.glob("*.parquet")) if src.is_dir() else []
     if files:
-        return pq.ParquetFile(files[0]).read_row_group(0).slice(0, n).to_pandas(), "extracted parquet"
+        import pyarrow as pa
+        parts = []
+        for file in files:
+            for batch in pq.ParquetFile(file).iter_batches(batch_size=n):
+                part = batch.slice(0, n)
+                parts.append(part)
+                n -= part.num_rows
+                if n == 0:
+                    return pa.Table.from_batches(parts).to_pandas(), "extracted parquet"
+        data = pa.Table.from_batches(parts) if parts else pq.ParquetFile(files[0]).schema_arrow.empty_table()
+        return data.to_pandas(), "extracted parquet"
     import snowflake.connector
     from snowflake_unload import UnloadConfig, build_select
     with snowflake.connector.connect(**snowflake_params(cfg)) as conn, conn.cursor() as cur:
@@ -320,15 +366,26 @@ def preview(cfg, mapping, table, n, out):
     free = [c for c, v in m.items() if c in df.columns and v in FREE]
     spark = start_spark(cfg)
     pipe, text_col = load_pipeline(cfg) if free else (None, None)
-    rows = df.drop(columns=unmapped).astype(str).where(df.drop(columns=unmapped).notna(), None)
+    mapped = df.drop(columns=unmapped)
+    rows = mapped.astype(str).where(mapped.notna(), None)
+    order_col = "_deid_preview_row"
+    while order_col.casefold() in {c.casefold() for c in rows.columns}:
+        order_col += "_"
     # one partition: a pandas frame is otherwise split per CPU, each part a Python worker (slow on a big machine)
-    sdf = spark.createDataFrame(spark.sparkContext.parallelize([tuple(r) for r in rows.itertuples(index=False)], 1), ", ".join(f"`{c}` string" for c in rows.columns))
-    res = deidentify(spark, cfg, [(table, None, column_map, free)], pipe, text_col, df_of=sdf).toPandas()
-    before = df.drop(columns=unmapped).astype(str).where(df.drop(columns=unmapped).notna(), None)
-    cols = [{"column": c, "action": m[c] or "keep", "out": f"{c}_DEID" if c in free else c} for c in before.columns]
-    Path(out).write_text(json.dumps({"table": table, "from": where, "rows": len(before), "unmapped": unmapped, "columns": cols,
-                                     "before": before.to_dict(orient="records"), "after": res.astype(str).where(res.notna(), None).to_dict(orient="records")}, default=str))
-    log(f"[deid_job] preview {table}: {len(before)} rows from {where} -> {out}")
+    indexed = [(i, *r) for i, r in enumerate(rows.itertuples(index=False, name=None))]
+    schema = ", ".join([f"{order_col} bigint", *(f"{quote_col(c)} string" for c in rows.columns)])
+    sdf = spark.createDataFrame(spark.sparkContext.parallelize(indexed, 1), schema)
+    res = deidentify(spark, cfg, [(table, None, column_map, free)], pipe, text_col, df_of=sdf).orderBy(order_col).drop(order_col).toPandas()
+    cols = []
+    for c in rows.columns:
+        outputs = text_outputs(c, text_col) if c in free else {}
+        col = {"column": c, "action": m[c] or "keep", "out": next(iter(outputs.values()), c)}
+        if len(outputs) > 1:
+            col["outputs"] = outputs
+        cols.append(col)
+    Path(out).write_text(json.dumps({"table": table, "from": where, "rows": len(rows), "unmapped": unmapped, "columns": cols,
+                                     "before": rows.to_dict(orient="records"), "after": res.astype(str).where(res.notna(), None).to_dict(orient="records")}, default=str))
+    log(f"[deid_job] preview {table}: {len(rows)} rows from {where} -> {out}")
 
 
 # ---------------------------------------------------------------- main

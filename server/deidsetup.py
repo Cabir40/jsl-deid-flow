@@ -347,13 +347,16 @@ def run_params(cfg: dict, body: dict) -> dict:
         raise ValueError(f"{len(free)} table(s) have free_text columns ({', '.join(free[:3])}{' …' if len(free) > 3 else ''}): choose a pipeline for them")
     if pipe:
         pipeline_dir(cfg, pipe)
+    text_col = body.get("text_col") or "both"
+    if text_col not in ("both", "obfuscated", "masked"):
+        raise ValueError("free text output: both, obfuscated or masked")
     num = lambda k, d: int(body[k]) if str(body.get(k, "")).strip() not in ("", "None") else d   # noqa: E731
     target = str(body.get("target") or "").strip() or str(Path(cfg["data_dir"]) / "deid" / mp["database"] / mp["schema"])
     return {"source": str(body.get("source")), "source_type": src["type"], "mapping": mp["name"], "tables": tables, "extract": extract,
             "extract_method": body.get("extract_method") or "unload", "target": target, "deidentify": bool(body.get("deidentify", True)),
             "files_per_batch": num("files_per_batch", 0), "seed": num("seed", 10), "days": num("days", 14), "seconds": num("seconds", 1209600),
             "ref_source": body.get("ref_source") or "faker", "unnormalized_date_mode": body.get("unnormalized_date_mode") or "skip",
-            "pipeline": pipe, "text_col": body.get("text_col") or "obfuscated", "blob_to_text": bool(body.get("blob_to_text"))}
+            "pipeline": pipe, "text_col": text_col, "blob_to_text": bool(body.get("blob_to_text", True))}
 
 
 def job_config(cfg: dict, p: dict, here: Path, bundle: bool = False) -> tuple[dict, dict]:
@@ -412,7 +415,7 @@ def start_run(cfg: dict, body: dict) -> Path:
 def start_try(cfg: dict, body: dict) -> Path:
     """a few rows of one table, before / after (nothing is written but the job's preview.json)"""
     m = env(str(body.get("env") or ""))
-    p = {**run_params(cfg, {**body, "tables": [body.get("table")]}), "env": m["name"], "preview": max(1, min(int(body.get("rows") or 20), 500))}
+    p = {**run_params(cfg, {**body, "tables": [body.get("table")]}), "env": m["name"], "preview": max(1, min(int(body.get("rows") or 10), 500))}
     return J.start(cfg, "deid_run", p, f"try {p['tables'][0]} · {p['preview']} rows · {p['source']}", python=m["python"], env=env_vars(m))
 
 

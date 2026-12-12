@@ -12,6 +12,18 @@ const DEF: RunForm = { extract: "keep", extract_method: "unload", deidentify: tr
 
 function useDeid() { return usePoll(() => api.deid(), 0); }
 
+function useNlpPipelines() {
+  const { cat } = useApp();
+  return useMemo(() => {
+    const byName = new Map<string, NonNullable<typeof cat>[number]>();
+    for (const item of cat || []) {
+      if (item.kind !== "pipeline" || item.exists === false) continue;
+      if (!byName.has(item.ref) || item.source === "app") byName.set(item.ref, item);
+    }
+    return [...byName.values()];
+  }, [cat]);
+}
+
 function Sec({ title, meta, add, children }: { title: string; meta?: string; add?: React.ReactNode; children: React.ReactNode }) {
   return <div className="card dsec"><header><span className="t">{title}</span>{meta && <span className="m">{meta}</span>}<span className="spacer" />{add}</header>{children}</div>;
 }
@@ -21,6 +33,11 @@ export function DeidSetupPage() {
   const [st, reload] = useDeid();
   const [modal, setModal] = useState<React.ReactNode>(null);
   if (!st) return <div className="scroll"><div className="empty">loading…</div></div>;
+  return <DeidSetup st={st} reload={reload} modal={modal} setModal={setModal} />;
+}
+
+function DeidSetup({ st, reload, modal, setModal }: { st: DeidState; reload: () => void; modal: React.ReactNode; setModal: (modal: React.ReactNode) => void }) {
+  const [f, set] = useRunForm(st);
   const close = () => { setModal(null); reload(); };
   return (
     <div className="scroll">
@@ -28,8 +45,8 @@ export function DeidSetupPage() {
       <Envs st={st} reload={reload} open={setModal} close={close} />
       <Conns st={st} reload={reload} open={setModal} close={close} />
       <Maps st={st} reload={reload} open={setModal} close={close} />
-      <Pipes open={setModal} close={close} />
-      <Try st={st} />
+      <Pipes open={setModal} close={close} selected={f.pipeline} onSelect={(v) => set("pipeline", v)} />
+      <Try st={st} f={f} set={set} />
       {modal}
     </div>
   );
@@ -135,7 +152,7 @@ function Maps({ st, open, close }: SecP) {
       <table className="dt"><tbody>{st.mappings.map((m) => <tr key={m.name}><td className="mono b">{m.name}</td><td className="mono">{m.database}.{m.schema}</td>
         <td className="nw">{m.tables} tables · {m.columns} columns{m.free_text_tables.length ? ` · ${m.free_text_tables.length} with free text` : ""}</td>
         <td><div className="ell" style={{ maxWidth: 340 }} title={Object.entries(m.actions).map(([a, n]) => `${a || "keep"} ${n}`).join(" · ")}>{Object.entries(m.actions).sort((a, b) => b[1] - a[1]).map(([a, n]) => `${a || "keep"} ${n}`).join(" · ")}</div>
-          {Object.keys(m.unknown).length > 0 && <div className="r" style={{ fontSize: 11.5 }}>unknown: {Object.keys(m.unknown).join(", ")}</div>}</td>
+          {Object.keys(m.unknown).length > 0 && <div className="r" style={{ fontSize: 11.5 }} title={Object.entries(m.unknown).map(([action, cols]) => `${action}: ${cols.join(", ")}`).join("\n")}>Unsupported mapping actions: {Object.keys(m.unknown).join(", ")}</div>}</td>
         <td className="nw r-acts"><button className="btn small" onClick={() => api.deidMap(m.name).then((v) => open(<MapView m={v} onClose={close} />)).catch((e) => toast(e.message, "err"))}>View</button>
           <button className="btn small" disabled={!snow || !env} title={snow && env ? `against Snowflake (${snow})` : "a Snowflake connection and an environment are needed"} onClick={() => check(m.name)}>Check</button>
           <button className="jdel" title="delete it" onClick={() => api.deidMapDelete(m.name).then(close).catch((e) => toast(e.message, "err"))}>✕</button></td></tr>)}</tbody></table>}
@@ -178,26 +195,29 @@ function PipeModal({ how, close, onDone }: { how: "url" | "path"; close: () => v
     <div className="note mt">A pipeline with a ModernBERT stage: its model must be on this machine too (Data & models → Relink after the import).</div></Modal>;
 }
 
-function Pipes({ open, close }: { open: (m: React.ReactNode) => void; close: () => void }) {
-  const { cat, toast, reloadCat, reloadJobs } = useApp();
-  const pipes = (cat || []).filter((a) => a.kind === "pipeline" && a.exists !== false);
+function Pipes({ open, close, selected, onSelect }: { open: (m: React.ReactNode) => void; close: () => void; selected: string; onSelect: (name: string) => void }) {
+  const { toast, reloadCat, reloadJobs } = useApp();
+  const pipes = useNlpPipelines();
   const add = (how: "url" | "path") => open(<PipeModal how={how} close={close} onDone={(n) => { toast(`importing ${n}`, "ok"); reloadJobs(); reloadCat(); close(); }} />);
-  return <Sec title="NLP pipelines" meta="for the free_text columns: the app's own pipelines, or one added here" add={<><UploadButton kind="pipeline" small label="⬆ Upload zip" onDone={() => reloadCat()} />
+  return <Sec title="NLP pipelines" meta="choose one for free-text columns in previews and runs" add={<><UploadButton kind="pipeline" small label="⬆ Upload zip" onDone={() => reloadCat()} />
     <button className="btn small" onClick={() => add("url")}>+ Link</button><button className="btn small" onClick={() => add("path")}>+ Path</button></>}>
-    {!pipes.length ? <div className="empty">none yet</div> : <div className="chips">{pipes.map((a) => <span key={a.id} className="chip" title={`${a.path || ""}\n${a.detail || ""}`}>{a.ref}<span className="dim"> · {a.origin === "app" ? "built here" : "imported"}</span></span>)}</div>}
+    {!pipes.length ? <div className="empty">none yet</div> : <div className="chips" role="group" aria-label="NLP pipeline selection">
+      {pipes.map((a) => <button key={a.id} type="button" className={`chip pipeline-choice ${selected === a.ref ? "ok" : ""}`} aria-pressed={selected === a.ref}
+        title={`${a.path || ""}\n${a.detail || ""}`} onClick={() => onSelect(a.ref)}>{a.ref}</button>)}
+    </div>}
   </Sec>;
 }
 
 /** the shared run form: env, source, mapping (+ pipeline and options) */
 function RunFields({ st, f, set, tables }: { st: DeidState; f: RunForm; set: (k: string, v: any) => void; tables?: boolean }) {
-  const { cat } = useApp();
-  const pipes = useMemo(() => (cat || []).filter((a) => a.kind === "pipeline" && a.exists !== false), [cat]);
+  const pipes = useNlpPipelines();
   const src = st.connections.find((c) => c.name === f.source);
   return <div className="form">
     <div className="field"><label>environment</label><Select value={f.env} options={st.envs.map((x) => x.name)} onChange={(v) => set("env", v)} /></div>
     <div className="field"><label>source</label><Select value={f.source} options={st.connections.map((c) => ({ value: c.name, label: `${c.name} (${c.type === "local" ? "folder" : "Snowflake"})` }))} onChange={(v) => set("source", v)} /></div>
     <div className="field"><label>mapping</label><Select value={f.mapping} options={st.mappings.map((x) => ({ value: x.name, label: `${x.name} · ${x.database}.${x.schema}` }))} onChange={(v) => { set("mapping", v); set("tables", []); }} /></div>
-    <div className="field"><label>pipeline (free_text)</label><Select value={f.pipeline} options={[{ value: "", label: "— none —" }, ...pipes.map((a) => ({ value: a.ref, label: a.ref }))]} onChange={(v) => set("pipeline", v)} /></div>
+    <div className="field"><label>pipeline (free_text)</label><Select value={f.pipeline} options={[{ value: "", label: "— none —" }, ...pipes.map((a) => ({ value: a.ref, label: a.ref })),
+      ...(f.pipeline && !pipes.some((a) => a.ref === f.pipeline) ? [{ value: f.pipeline, label: `${f.pipeline} (unavailable)` }] : [])]} onChange={(v) => set("pipeline", v)} /></div>
     {tables && <div className="field"><label>target folder (empty: data/deid/&lt;DB&gt;/&lt;SCHEMA&gt;)</label><TextIn value={f.target} placeholder="data/deid/…" onChange={(v) => set("target", v)} /></div>}
     {tables && src?.type === "snowflake" && <div className="field"><label>extract</label><Select value={f.extract} options={[{ value: "keep", label: "keep tables extracted before" }, { value: "fresh", label: "every table again" }, { value: "skip", label: "no: what is extracted" }]} onChange={(v) => set("extract", v)} /></div>}
   </div>;
@@ -220,8 +240,13 @@ function MoreSettings({ f, set }: { f: RunForm; set: (k: string, v: any) => void
 }
 
 function useRunForm(st: DeidState) {
-  const [f, setF] = useState<RunForm>(() => ({ ...DEF, env: st.envs[0]?.name || "", source: st.connections[0]?.name || "", mapping: st.mappings[0]?.name || "", pipeline: "", tables: [] }));
-  return [f, (k: string, v: any) => setF((x) => ({ ...x, [k]: v }))] as const;
+  const pipelineKey = "deidflow.nlpPipeline";
+  const [f, setF] = useState<RunForm>(() => ({ ...DEF, env: st.envs[0]?.name || "", source: st.connections[0]?.name || "", mapping: st.mappings[0]?.name || "", pipeline: localStorage.getItem(pipelineKey) || "", tables: [] }));
+  const set = (k: string, v: any) => {
+    if (k === "pipeline") localStorage.setItem(pipelineKey, v);
+    setF((x) => ({ ...x, [k]: v }));
+  };
+  return [f, set] as const;
 }
 
 function Bundle({ f, tables, what = "script" }: { f: RunForm; tables: string[]; what?: "script" | "pipeline" }) {
@@ -239,9 +264,8 @@ function Bundle({ f, tables, what = "script" }: { f: RunForm; tables: string[]; 
       : <span className="note">packing…</span>}</>;
 }
 
-function Try({ st }: { st: DeidState }) {
+function Try({ st, f, set }: { st: DeidState; f: RunForm; set: (k: string, v: any) => void }) {
   const { toast, reloadJobs } = useApp();
-  const [f, set] = useRunForm(st);
   const [table, setTable] = useState(""), [rows, setRows] = useState<number | string>(20);
   const [job, setJob] = useState<string | null>(null);
   const [m] = usePoll(() => (f.mapping ? api.deidMap(f.mapping) : Promise.resolve(null as any)), 0, [f.mapping]);
