@@ -92,6 +92,8 @@ export function predictionOutputs(out: string, refs: string[], split?: string, p
 }
 export const PREDICTION_INPUTS = ["notes", "conll", "preannotation"];
 
+export const conllName = (file: string) => (file.trim().split("/").pop() || "").replace(/\.json$/i, "");
+
 export function defaults(stage: string, c: Config | null): Record<string, any> {
   const out: Record<string, any> = {};
   if (!c) return out;

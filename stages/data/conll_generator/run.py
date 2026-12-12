@@ -8,6 +8,7 @@ job, params, cfg = load_job()
 output = C.place(cfg, "conll", f"{params['output']}.conll")
 try:
     counts = convert(Path(params["path"]), output, selection=params["selection"], sentences=params["sentences"],
+                     pos=params.get("pos", "clinical"), cfg=cfg,
                      excluded=params["excluded"], replace=params["replace"],
                      progress=lambda done, total: print(f"[conll_generator] {done}/{total} tasks checked", flush=True))
 except (OSError, ValueError) as exc:

@@ -3,10 +3,10 @@ import { useEffect, useMemo, useState } from "react";
 import { RuleModels } from "../components/rules";
 import { api, type InputSpec, type Job } from "../api";
 import { JobDetail, JobsTable, PreannotationBrowser } from "../components/jobs";
-import { Chart, Picks, Pill, ProgressBar, Select, Spark, useApp } from "../components/ui";
+import { Chart, Picks, Pill, ProgressBar, Select, Spark, TextIn, useApp } from "../components/ui";
 import { FieldInput } from "../components/fields";
 import { handed, PipelineModels } from "../components/pipelines";
-import { defaults, KIND_COLOR, KIND_LABEL, shown, stageFields, stageOfJob, stagePage, type Field } from "../stages";
+import { conllName, defaults, KIND_COLOR, KIND_LABEL, shown, stageFields, stageOfJob, stagePage, type Field } from "../stages";
 import { fmtDur, isToday, usePoll } from "../util";
 
 // ---------------------------------------------------------------- overview
@@ -77,16 +77,25 @@ export function StagePage({ stage, item = "" }: { stage: string; item?: string }
   useEffect(() => { if (!sel && jobs?.length) setSel(jobs[0].name); }, [jobs, sel]);
   if (!cfg || !spec) return <div className="scroll"><div className="empty">loading…</div></div>;
   const page = stagePage(cfg, stage)!;
+  const generator = stage === "conll_generator";
+  const local = generator && params.local_path !== undefined;
   const start = () => {
     setBusy(true);
-    api.startStage(stage, { inputs, params })
+    api.startStage(stage, { inputs: local ? {} : inputs, params: formParams })
       .then((j) => { toast(`started ${j.name}`, "ok"); setSel(j.name); reload(); reloadJobs(); })
       .catch((e) => toast(e.message, "err")).finally(() => setBusy(false));
   };
   const picked = Object.values(inputs).flat();
   const fields = stageFields(cfg, stage).filter((f) => shown(f, params, picked.map((id) => id.split(":")[1])));
   const first = (cat || []).find((x) => x.id === picked[0]);
-  const field = (f: Field) => <FieldInput key={f.key} f={f} params={params} art={first ? { kind: first.kind, ref: first.ref, source: first.source } : null} onChange={(v) => setParams({ ...params, [f.key]: v })} />;
+  const suggested = generator ? conllName(local ? params.local_path : first?.path || first?.ref || "") : "";
+  const formParams = generator && params.output === "" ? { ...params, output: suggested } : params;
+  const field = (f: Field) => {
+    const output = generator && f.key === "output";
+    return <FieldInput key={f.key} f={output && suggested ? { ...f, placeholder: suggested } : f} params={formParams}
+      art={first ? { kind: first.kind, ref: first.ref, source: first.source } : null}
+      onChange={(v) => setParams({ ...params, [f.key]: output && !v ? null : v })} />;
+  };
   const list = (i: InputSpec) => (
     <div className="field" key={i.key}>
       <div className="lblrow"><label>{i.key}{i.role ? ` (${i.role})` : ""} · {i.kinds.map((k) => KIND_LABEL[k]).join(" / ")}{i.min === 0 ? " · optional" : ""}</label>
@@ -106,7 +115,16 @@ export function StagePage({ stage, item = "" }: { stage: string; item?: string }
           <button className="btn primary" disabled={busy} onClick={start}>▶ Start</button></header>
         <div className="body">
           {spec.uploads?.includes("guard") && <GuardNote />}
-          <div className="form" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(3, spec.inputs.length))}, minmax(0, 1fr))` }}>{spec.inputs.map(list)}</div>
+          {generator && <div className="uploads" style={{ marginBottom: 10 }}>
+            <button className={`btn small ${!local ? "primary" : ""}`} aria-pressed={!local}
+              onClick={() => { const { local_path, ...rest } = params; setParams(rest); }}>Library or upload</button>
+            <button className={`btn small ${local ? "primary" : ""}`} aria-pressed={local}
+              onClick={() => setParams({ ...params, local_path: params.local_path ?? "" })}>Local path</button>
+          </div>}
+          {local ? <div className="field">
+            <label>JSON file on the app server</label>
+            <TextIn value={params.local_path} placeholder="/home/user/data/result_v5.json" onChange={(local_path) => setParams({ ...params, local_path })} />
+          </div> : <div className="form" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(3, spec.inputs.length))}, minmax(0, 1fr))` }}>{spec.inputs.map(list)}</div>}
           <div className="form mt">{fields.map(field)}</div>
           {stage === "prediction" && <div className="note mt">Spark (config.yaml): master {cfg.spark["spark.master"]} · driver memory {cfg.spark["spark.driver.memory"]} · ONNX threads {cfg.spark["spark.jsl.settings.onnx.intraOpNumThreads"]} · partitions per batch {cfg.repartition}{params.split !== "all" && cfg.split?.stratify ? ` · the split is stratified by ${cfg.split.stratify}` : ""}</div>}
           {stage === "train_bert" && <div className="note mt">CPU threads 0 = every vCPU ({cfg.cpus} here). Training is CPU heavy: one training at a time.</div>}

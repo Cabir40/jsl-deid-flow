@@ -390,6 +390,21 @@ function FlowEditor({ edit }: { edit: boolean }) {
     const nd: Record<string, FlowNode> = { ...cur.defs };
     const addN: Node[] = [], addE: Edge[] = [], drop: string[] = [], said: string[] = [];
     for (const st of Object.values(cur.defs)) {
+      if (st.type === "stage" && st.stage === "conll_generator") {
+        const edge = cur.edges.find((e) => e.target === st.id && cur.defs[e.source]?.kind === "alab");
+        const src = edge && cur.defs[edge.source];
+        const file = src && cat?.find((a) => a.kind === "alab" && a.ref === src.ref && a.source === src.source);
+        const name = S2.conllName(file?.path || src?.ref || "");
+        const prev = preSig.current[st.id];
+        preSig.current[st.id] = name;
+        if (name && name !== prev && (!st.params?.output || st.params.output === prev)) {
+          nd[st.id] = { ...st, params: { ...st.params, output: name } };
+          for (const e of cur.edges) if (e.source === st.id && nd[e.target]?.kind === "conll")
+            nd[e.target] = { ...nd[e.target], ref: name };
+          said.push(`${st.name} saves as ${name}.conll`);
+        }
+        continue;
+      }
       if (st.type !== "stage" || (st.stage !== "prediction" && st.stage !== "split_data")) continue;
       const p_ = st.params || {}, out = String(p_.output || "");
       const ins_ = cur.edges.filter((e) => e.target === st.id && cur.defs[e.source]?.type === "data" && PREDICTION_INPUTS.includes(cur.defs[e.source]?.kind || ""));
@@ -439,7 +454,7 @@ function FlowEditor({ edit }: { edit: boolean }) {
     setDirty(true);
     toast(said.join(" · "));
   };
-  useEffect(() => { if (mode === "edit") reconcilePreOutputs(); }, [defs, edges, mode]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (mode === "edit") reconcilePreOutputs(); }, [defs, edges, mode, cat]);   // eslint-disable-line react-hooks/exhaustive-deps
   const updateDef = (id: string, patch: Partial<FlowNode>, tag?: string) => {
     pushHist(tag || `${id}:${Object.keys(patch).join(",")}`);
     const curDef = S.current.defs[id];

@@ -190,11 +190,18 @@ def missing(stage: str, inputs: dict[str, list], params: dict | None = None) -> 
 
 def build(cfg: dict, stage: str, inputs: dict[str, list], params: dict) -> tuple[str, dict, str]:
     """-> (step, the step's params, a label); inputs = {key: [artifact, ...]} with resolved artifacts"""
+    if stage == "conll_generator" and "local_path" in params:
+        from stages.data.conll_generator.build import local_export
+        if inputs.get("export"):
+            raise ValueError("Choose either a library export or a local JSON path.")
+        inputs = {"export": [local_export(str(params["local_path"] or ""))]}
     miss = missing(stage, inputs, params)
     if miss:
         raise ValueError("; ".join(miss))
     P = dict(params or {})
     out = str(P.get("output") or "").strip()
+    if stage == "conll_generator" and not out:
+        out = Path(inputs["export"][0].get("path") or "").stem
     if out and not OUT_NAME_RE.match(out):
         raise ValueError(f"save as: {out!r} is not a valid name (letters, digits, space _ . -; no / or leading .)")
     spec = REG.spec(stage)

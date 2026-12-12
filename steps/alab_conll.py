@@ -99,8 +99,58 @@ def tagged_tokens(text, spans):
         yield token, "O", None
 
 
-def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="lines", excluded=(), replace=False, progress=None) -> dict:
+def task_order(item):
+    position, task = item
+    task_id = str(task.get("id", position)) if isinstance(task, dict) else ""
+    return (0, int(task_id)) if task_id.isdecimal() else (1, position)
+
+
+def clinical_pipeline(cfg):
+    from steps.common import C, start_spark
+    spark = start_spark(cfg if cfg is not None else C.load())
+    from pyspark.ml import PipelineModel
+    from sparknlp.annotator import PerceptronModel, RegexTokenizer
+    from sparknlp.base import DocumentAssembler
+
+    # Only split on the separators we insert between already aligned tokens.
+    doc = DocumentAssembler().setInputCol("text").setOutputCol("document")
+    tok = (RegexTokenizer().setInputCols(["document"]).setOutputCol("token")
+           .setPattern(r"\s+").setPositionalMask(True))
+    pos = (PerceptronModel.pretrained("pos_clinical", "en", "clinical/models")
+           .setInputCols(["document", "token"]).setOutputCol("pos"))
+    model = PipelineModel(stages=[doc, tok, pos])
+
+    def annotate(sentences):
+        frame = spark.createDataFrame(list(enumerate(sentences)), ["idx", "text"])
+        result = model.transform(frame).selectExpr("idx", "token.result as token", "pos.result as pos")
+        return sorted(result.collect(), key=lambda row: row.idx)
+
+    return annotate
+
+
+def write_batch(handle, batch, pipeline):
+    words = [[word for word, _ in rows] for _, rows in batch]
+    if pipeline is not None:
+        results = pipeline([" ".join(sentence) for sentence in words])
+        if len(results) != len(batch):
+            raise ValueError("POS model returned a different number of sentences")
+    for i, (header, rows) in enumerate(batch):
+        tags = ["X"] * len(rows)
+        if pipeline is not None:
+            tags = results[i]["pos"]
+            if results[i]["token"] != words[i] or len(tags) != len(rows):
+                raise ValueError("POS model changed the aligned tokens")
+        handle.write(header)
+        for (word, bio), tag in zip(rows, tags):
+            handle.write(f"{word} {tag} {tag} {bio}\n")
+        handle.write("\n")
+
+
+def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="lines", excluded=(), replace=False, progress=None,
+            pos="clinical", cfg=None) -> dict:
     """Write one document per completed task and publish the output only after validation."""
+    if pos not in ("clinical", "none"):
+        raise ValueError("invalid POS mode")
     if selection not in SELECTIONS or sentences not in ("lines", "document"):
         raise ValueError("invalid completion selection or sentence mode")
     if source.resolve() == output.resolve():
@@ -122,11 +172,13 @@ def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="l
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, prefix=".alab-", suffix=".tmp", delete=False) as handle:
             tmp = Path(handle.name)
-            for number, task in enumerate(tasks, 1):
+            batch = []
+            pipeline = None
+            for number, (position, task) in enumerate(sorted(enumerate(tasks, 1), key=task_order), 1):
                 if progress and number % 100 == 0:
                     progress(number - 1, len(tasks))
                 try:
-                    task_id = task.get("id", number)
+                    task_id = task.get("id", position)
                     completion = completion_for(task, selection)
                     if completion is None:
                         counts["skipped"] += 1
@@ -144,24 +196,36 @@ def convert(source: Path, output: Path, *, selection="prefer_gold", sentences="l
                         continue
                 except (AttributeError, KeyError, TypeError, ValueError) as exc:
                     reason = str(exc) if isinstance(exc, ValueError) else "invalid task or annotation structure"
-                    raise ValueError(f"Task {number} (position in the export): {reason}") from exc
+                    raise ValueError(f"Task {position} (position in the export): {reason}") from exc
 
-                doc_id = re.sub(r"\s+", "_", str(task_id)) or str(number)
-                handle.write(f"{DOC} -X- -{doc_id}- O\n\n")
+                doc_id = re.sub(r"\s+", "_", str(task_id)) or str(position)
+                if pos == "clinical" and pipeline is None:
+                    pipeline = clinical_pipeline(cfg)
+                header = f"{DOC} -X- -{doc_id}- O\n\n"
+                rows = []
                 previous_end, previous_entity = 0, None
-                for i, (token, tag, entity) in enumerate(chain((first,), tokens)):
-                    if (sentences == "lines" and i and (entity is None or entity != previous_entity)
+                for token, tag, entity in chain((first,), tokens):
+                    if (sentences == "lines" and rows and (entity is None or entity != previous_entity)
                             and LINE_BREAK.search(text, previous_end, token.start())):
-                        handle.write("\n")
-                    handle.write(f"{token.group()} X X {tag}\n")
+                        batch.append((header, rows))
+                        header, rows = "", []
+                        if len(batch) >= 4096:
+                            write_batch(handle, batch, pipeline)
+                            batch.clear()
+                    rows.append((token.group(), tag))
                     previous_end, previous_entity = token.end(), entity
                     counts["tokens"] += 1
-                handle.write("\n")
+                batch.append((header, rows))
+                if len(batch) >= 4096:
+                    write_batch(handle, batch, pipeline)
+                    batch.clear()
                 counts["documents"] += 1
                 counts["entities"] += len(spans)
                 counts["utf16_documents"] += utf16
                 is_gold = completion.get("honeypot") or completion.get("ground_truth")
                 counts["gold" if is_gold else "other_completed"] += 1
+            if batch:
+                write_batch(handle, batch, pipeline)
         if not counts["documents"]:
             raise ValueError("no completed tasks with text matched the selected completion mode")
         if replace:
@@ -183,12 +247,13 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--selection", choices=SELECTIONS, default="prefer_gold")
     parser.add_argument("--sentences", choices=("lines", "document"), default="lines")
+    parser.add_argument("--pos", choices=("clinical", "none"), default="clinical")
     parser.add_argument("--exclude", action="append", default=[], metavar="LABEL")
     parser.add_argument("--replace", action="store_true")
     args = parser.parse_args()
     try:
         summary = convert(args.input, args.output, selection=args.selection, sentences=args.sentences,
-                          excluded=args.exclude, replace=args.replace)
+                          pos=args.pos, excluded=args.exclude, replace=args.replace)
     except (ValueError, OSError) as exc:
         parser.exit(1, f"Error: {exc}\n")
     print(json.dumps(summary))

@@ -61,11 +61,15 @@ the PHI leak check and Prediction's evaluation mode check any step.
 
 ### Generate CoNLL from Annotation Lab
 
-Open **Data processing → CoNLL Generator**, upload the JSON export, select it and start the job. The output appears in
+Open **Data processing → CoNLL Generator**. Upload or select an export, or choose **Local path** and enter the
+absolute path to a JSON file on the app server. The generator reads that file in place. **Save as** follows the input
+filename by default (`result_v5.json` becomes `result_v5.conll`). To rename it, enter a name without the extension. The output appears in
 `data/conll/` and can be connected to training or prediction in a Flow. The default selects the last gold annotation when
 available, otherwise the last completed annotation in export order. Choose **Gold only** to require a reviewed annotation.
 The converter counts and skips verified whitespace-only spans and stops on mismatched offsets or conflicting overlaps. It keeps an
-entity intact across an input line break and writes `X` in the two POS columns. The generator requires only Python.
+entity intact across an input line break. Documents are sorted by numeric task ID, retaining their original IDs and sentence order.
+Clinical POS uses Spark NLP for Healthcare's `pos_clinical` model for both middle columns. Choose **X placeholders** or
+pass `--pos none` for Python-only conversion.
 
 ```bash
 python -m steps.alab_conll result_v1.json deid_gold_aligned.conll --selection gold_only
