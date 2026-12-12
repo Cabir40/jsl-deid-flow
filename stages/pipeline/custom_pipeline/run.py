@@ -22,7 +22,7 @@ import time
 from deidflow import pretrained as PT
 from steps import bertstage
 from steps import nermodel as NM
-from steps.common import EXAMPLE_NOTE, C, load_job, rule_approach, save_json, start_spark
+from steps.common import EXAMPLE_NOTE, C, load_job, rule_approach, save_json, start_spark, text_df
 
 job, P, cfg = load_job()
 out = C.place(cfg, "pipeline", P["output"])                  # models/pipelines/<name>
@@ -32,7 +32,7 @@ import sparknlp_jsl.annotator as A  # noqa: E402
 from pyspark.ml import Estimator, Pipeline, PipelineModel  # noqa: E402
 from sparknlp.base import DocumentAssembler  # noqa: E402
 
-empty = spark.createDataFrame([[""]]).toDF("text")
+empty = text_df(spark, "")
 stages, report = [], []                                      # the fitted stages; (annotator, reads, makes, settings) of each
 text_stages = []                                             # document / token stages so far: what a Tokenizer or a rule is fitted behind
 labels, sources = {}, {}                                     # chunk column -> its labels / the ner_source values of its chunks
@@ -206,7 +206,7 @@ print(f"saved -> {out}\nlabels: {', '.join(labs)}", flush=True)
 text = P.get("example") or EXAMPLE_NOTE
 t0 = time.time()
 deid = {s["args"]["mode"]: s["out"] for s in reversed(P["stages"]) if s["type"] == "LightDeIdentification"}   # the first of each mode
-row = pm.transform(spark.createDataFrame([[text]]).toDF("text")).select(*dict.fromkeys(["ner_chunk", *deid.values(), *found])).collect()[0]
+row = pm.transform(text_df(spark, text)).select(*dict.fromkeys(["ner_chunk", *deid.values(), *found])).collect()[0]
 chunks = [{"chunk": c.result, "entity": c.metadata.get("entity"), "begin": c.begin, "end": c.end, "source": c.metadata.get("ner_source", "")}
           for c in row.ner_chunk]
 by_stage = {c: [{"chunk": a.result, "entity": a.metadata.get("entity") or a.metadata.get("field"), "begin": a.begin, "end": a.end}

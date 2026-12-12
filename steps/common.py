@@ -136,6 +136,13 @@ def _why_no_spark(java) -> str:
             "too little free memory for spark.driver_memory in config.yaml, or another Java than 11")
 
 
+def text_df(spark, *texts):
+    """a small dataframe of texts (column text) in ONE partition. spark.createDataFrame([[text]]) splits even one row into a
+    partition per CPU, each needing its own Python worker: on a 384-CPU machine every fit and test then starts hundreds of
+    workers (measured: 30 s instead of 2 s for five small fits with 128 CPUs). Never .coalesce(1) instead: slower still."""
+    return spark.createDataFrame(spark.sparkContext.parallelize([(t,) for t in texts], 1), ["text"])
+
+
 def run(cmd: list) -> None:
     """run a helper script, its output goes to this job's log"""
     p = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

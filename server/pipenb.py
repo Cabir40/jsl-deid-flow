@@ -118,7 +118,7 @@ for f in Path(PIPELINE_PATH).glob("stages/*AnnotationConverter*/metadata/part-*"
 for i, stage in enumerate(pipeline.stages, 1):
     inputs = stage.getInputCols() if stage.hasParam("inputCols") else [stage.getOrDefault("inputCol")]
     print(f"{i:>2}  {type(stage).__name__:<36} {', '.join(inputs)} -> {stage.getOutputCol()}")''', True),
-            (M, "## Example text", False), (K, f'text = {_block(x["text"])}\n\ndata = spark.createDataFrame([[text]]).toDF("text")\nresult = pipeline.transform(data).cache()', True),
+            (M, "## Example text", False), (K, f'text = {_block(x["text"])}\n\ndata = spark.createDataFrame(spark.sparkContext.parallelize([(text,)], 1), ["text"])\nresult = pipeline.transform(data).cache()', True),
             (M, "### The entities it finds", False),
             (K, '''result.select(F.explode("ner_chunk").alias("c")) \\
     .select(F.col("c.result").alias("chunk"), F.col("c.metadata")["entity"].alias("label"), F.col("c.begin").alias("begin"),
@@ -127,7 +127,7 @@ for i, stage in enumerate(pipeline.stages, 1):
     if deid:
         out += [(M, "### The de-identified text", False), (K, "row = result.collect()[0]\n" + show, True)]
     out += [(M, "## Your own notes\n\nOne note per row, in a column `text`; other columns are kept. Made-up notes here; for a file: `notes = spark.createDataFrame(pd.read_csv(\"notes.csv\"))`.", False),
-            (K, "notes = spark.createDataFrame([\n" + "".join(f"    ({i}, {json.dumps(t)}),\n" for i, t in enumerate(NOTES, 1)) + '], ["note_id", "text"])\n\n'
+            (K, "notes = spark.createDataFrame(spark.sparkContext.parallelize([   # one partition: a list split per CPU is slow on big machines\n" + "".join(f"    ({i}, {json.dumps(t)}),\n" for i, t in enumerate(NOTES, 1)) + '], 1), ["note_id", "text"])\n\n'
                 f'notes_result = pipeline.transform(notes)\nnotes_result.select("note_id", F.size("ner_chunk").alias("entities"){cols}).orderBy("note_id").show(truncate=False)', True)]
     if bert:
         out.append((M, "`LightPipeline` is not for this pipeline: it leaves out the ModernBERT stage without a warning. Use `pipeline.transform`, as above.", False))

@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 
 from server.rules import mark_built
-from steps.common import EXAMPLE_NOTE, load_job, rule_approach, save_json, start_spark
+from steps.common import EXAMPLE_NOTE, load_job, rule_approach, save_json, start_spark, text_df
 
 job, P, cfg = load_job()
 rs = P["rule_set"]
@@ -28,14 +28,14 @@ t0 = time.time()
 annotator, rdir = rule_approach(cfg, rs, "entities", "document", "document", "token")
 model = Pipeline(stages=[DocumentAssembler().setInputCol("text").setOutputCol("document"),
                          Tokenizer().setInputCols(["document"]).setOutputCol("token"), annotator]) \
-    .fit(spark.createDataFrame([[""]]).toDF("text"))
+    .fit(text_df(spark, ""))
 fitted = model.stages[-1]
 if not rs.get("model"):                                      # an uploaded model is already there
     fitted.write().overwrite().save(str(rdir / "model"))
     mark_built(rdir, rs)
 print(f"saved {type(fitted).__name__} -> {rdir / 'model'} ({time.time() - t0:.0f} s)", flush=True)
 
-row = model.transform(spark.createDataFrame([[text]]).toDF("text")).select("entities").collect()[0]
+row = model.transform(text_df(spark, text)).select("entities").collect()[0]
 chunks = [{"chunk": a.result, "entity": a.metadata.get("entity") or a.metadata.get("field") or rs["label"],
            "begin": a.begin, "end": a.end, "source": rs["name"]} for a in row.entities]
 masked, pos = [], 0

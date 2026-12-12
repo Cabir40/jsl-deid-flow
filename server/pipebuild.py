@@ -267,8 +267,8 @@ def cells(cfg: dict, p: dict, jsl: str) -> list[tuple[str, str, bool]]:
             order.append(v)
     show = "\n".join(f'print("\\n{"Masked" if k == "mask" else "Obfuscated"}\\n" + "-" * 30)\nprint(row["{c}"][0].result)' for k, c in deid.items())
     out += [(M, "## The pipeline", False),
-            (K, "pipeline = Pipeline(stages=[\n" + "".join(f"    {v},\n" for v in order) + '])\n\nempty_data = spark.createDataFrame([[""]]).toDF("text")\nmodel = pipeline.fit(empty_data)\nprint(len(model.stages), "stages")', True),
-            (M, "## Try it on the example text", False), (K, f'text = {_block(p["text"])}\n\ndata = spark.createDataFrame([[text]]).toDF("text")\nresult = model.transform(data).cache()', True),
+            (K, "pipeline = Pipeline(stages=[\n" + "".join(f"    {v},\n" for v in order) + '])\n\nempty_data = spark.createDataFrame(spark.sparkContext.parallelize([("",)], 1), ["text"])\nmodel = pipeline.fit(empty_data)\nprint(len(model.stages), "stages")', True),
+            (M, "## Try it on the example text", False), (K, f'text = {_block(p["text"])}\n\ndata = spark.createDataFrame(spark.sparkContext.parallelize([(text,)], 1), ["text"])\nresult = model.transform(data).cache()', True),
             (K, '''result.select(F.explode("ner_chunk").alias("c")) \\
     .select(F.col("c.result").alias("chunk"), F.col("c.metadata")["entity"].alias("label"), F.col("c.begin").alias("begin"),
             F.col("c.end").alias("end"), F.col("c.metadata")["ner_source"].alias("found_by")) \\

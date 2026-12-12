@@ -15,7 +15,7 @@ from pathlib import Path
 
 from deidflow import config as C
 from deidflow import jsllibs
-from steps.common import rule_approach, start_spark
+from steps.common import rule_approach, start_spark, text_df
 
 IDLE = 600
 
@@ -32,7 +32,7 @@ def main(address: str) -> None:
     def run(rs: dict, text: str) -> list[dict]:
         with tempfile.TemporaryDirectory() as tmp:
             a, _ = rule_approach(cfg, rs, "entities", "document", "document", "token", Path(tmp))
-            df = spark.createDataFrame([[text]]).toDF("text")
+            df = text_df(spark, text)
             row = Pipeline(stages=[DocumentAssembler().setInputCol("text").setOutputCol("document"),
                                    Tokenizer().setInputCols(["document"]).setOutputCol("token"), a]).fit(df).transform(df).select("entities").collect()[0]
         return [{"start": x.begin, "end": x.end + 1, "text": x.result, "label": x.metadata.get("entity") or x.metadata.get("field") or rs["label"],

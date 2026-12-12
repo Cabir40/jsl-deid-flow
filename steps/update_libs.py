@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from deidflow import jsllibs as JL
-from steps.common import load_job
+from steps.common import load_job, text_df
 
 job, P, cfg = load_job()
 v = JL.wanted(cfg)
@@ -53,7 +53,7 @@ from pyspark.ml import Pipeline
 from sparknlp.base import DocumentAssembler
 from sparknlp_jsl.annotator import RegexMatcherInternal
 open(sys.argv[3], "w").write("\\\\d{4}-\\\\d{2}-\\\\d{2}~DATE\\n")
-df = spark.createDataFrame([["Seen on 2024-01-15."]]).toDF("text")
+df = text_df(spark, "Seen on 2024-01-15.")
 m = RegexMatcherInternal().setInputCols(["document"]).setOutputCol("c").setExternalRules(sys.argv[3], "~").setStrategy("MATCH_ALL")
 r = Pipeline(stages=[DocumentAssembler().setInputCol("text").setOutputCol("document"), m]).fit(df).transform(df).collect()[0].c
 assert [a.result for a in r] == ["2024-01-15"], r

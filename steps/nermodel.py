@@ -59,7 +59,8 @@ def load(path: Path):
 def _fit(parts: list):
     from pyspark.ml import Pipeline
     from pyspark.sql import SparkSession
-    df = SparkSession.getActiveSession().createDataFrame([[""]]).toDF("text")
+    from steps.common import text_df
+    df = text_df(SparkSession.getActiveSession(), "")
     return Pipeline(stages=parts).fit(Pipeline(stages=head()).fit(df).transform(df))
 
 
@@ -166,8 +167,8 @@ def mask(text: str, chunks: list[dict]) -> str:
 def try_example(spark, fragment, meta: dict, text: str, job: Path) -> list[dict]:
     """the fragment on a note -> example.json (the job page shows it), its chunks"""
     from pyspark.ml import PipelineModel
-    from steps.common import save_json
-    df = spark.createDataFrame([[text]]).toDF("text")
+    from steps.common import save_json, text_df
+    df = text_df(spark, text)
     from pyspark.ml import Pipeline
     hd = Pipeline(stages=head()).fit(df)
     row = PipelineModel(stages=list(hd.stages) + list(fragment.stages)).transform(df).select(meta["chunk_col"]).collect()[0]

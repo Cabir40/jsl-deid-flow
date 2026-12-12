@@ -29,7 +29,7 @@ import re
 import time
 
 from steps.bertstage import bert_stage
-from steps.common import EXAMPLE_NOTE, C, load_job, rule_approach, save_json, start_spark
+from steps.common import EXAMPLE_NOTE, C, load_job, rule_approach, save_json, start_spark, text_df
 
 job, P, cfg = load_job()
 out = C.place(cfg, "pipeline", P["output"])                  # models/pipelines/<name>
@@ -129,7 +129,7 @@ def add_rule_stages(pm, rule_sets):
         new.append(col)
         dirs.append(rdir)
     k = max(cols.index(c) for c in {"document", tok_in, tok}) + 1    # fit behind the base's own document / token stages
-    fitted = Pipeline(stages=stages[:k] + approaches).fit(spark.createDataFrame([[""]]).toDF("text")).stages[k:]
+    fitted = Pipeline(stages=stages[:k] + approaches).fit(text_df(spark, "")).stages[k:]
     for st, rdir, rs in zip(fitted, dirs, rule_sets):                # to load it in a notebook: <Class>Model.load(path)
         if rs.get("model"):                                          # an uploaded model is already there
             continue
@@ -153,7 +153,7 @@ print(f"saved -> {out}", flush=True)
 EXAMPLE = EXAMPLE_NOTE
 t0 = time.time()
 cols = ["ner_chunk", "masked"] + (["ner_deid_modernbert"] if model else []) + ner_cols + rule_cols
-res = pm.transform(spark.createDataFrame([[EXAMPLE]]).toDF("text")).select(*cols).collect()[0]
+res = pm.transform(text_df(spark, EXAMPLE)).select(*cols).collect()[0]
 chunks = [{"chunk": c.result, "entity": c.metadata.get("entity"), "begin": c.begin, "end": c.end,
            "source": c.metadata.get("ner_source", "")} for c in res.ner_chunk]
 n_bert = len(res.ner_deid_modernbert) if model else 0

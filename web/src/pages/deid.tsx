@@ -45,7 +45,7 @@ function Envs({ st, reload, open, close }: SecP) {
   return <Sec title="Environments" meta="each run uses one: its own Python, Java and Spark NLP" add={<button className="btn small" onClick={() => build("deid", false)}>+ Build</button>}>
     {!st.envs.length && !building.length ? <div className="empty">none yet</div> :
       <table className="dt"><tbody>
-        {st.envs.map((x) => <tr key={x.name}><td className="mono b">{x.name}</td><td>{x.method} · JSL {x.jsl_version}</td><td className="mono muted"><div className="ell" title={x.python}>{x.python}</div></td>
+        {st.envs.map((x) => <tr key={x.name}><td className="mono b">{x.name}</td><td>{x.method} · Python {(x as any).python_version || "3.10"} · Java {(x as any).java_version || "?"} · JSL {x.jsl_version}</td><td className="mono muted"><div className="ell" title={x.python}>{x.python}</div></td>
           <td className="nw">{x.exists ? <span className="g">ready</span> : <span className="r">missing</span>} · {fmtTime(x.built)}</td>
           <td className="nw r-acts"><button className="btn small" title="build it again (the Spark start at the end is the test)" onClick={() => build(x.name, true)}>Rebuild</button>
             <button className="jdel" title="delete it" onClick={() => open(<Modal title={`Delete the environment ${x.name}?`} onClose={close} actions={<><button className="btn" onClick={close}>Cancel</button>
@@ -57,17 +57,20 @@ function Envs({ st, reload, open, close }: SecP) {
 
 function EnvModal({ st, name, rebuild, close, onDone }: { st: DeidState; name: string; rebuild: boolean; close: () => void; onDone: (name: string, job: string) => void }) {
   const { toast } = useApp();
-  const [f, setF] = useState({ name, method: "auto", ca_bundle: st.ca.ca_bundle, truststore: st.ca.truststore, rebuild });
+  const old = st.envs.find((x: any) => x.name === name) as any;
+  const [f, setF] = useState({ name, method: old?.method || "auto", python: old?.python_version || "3.10", java: String(old?.java_version || "11").replace(/^1\.8.*/, "8").split(".")[0], ca_bundle: st.ca.ca_bundle, truststore: st.ca.truststore, rebuild });
   const set = (k: string, v: string) => setF((x) => ({ ...x, [k]: v }));
   return <Modal title={rebuild ? `Build ${name} again` : "Build an environment"} onClose={close} actions={<><button className="btn" onClick={close}>Cancel</button>
     <button className="btn primary" onClick={() => api.deidEnvBuild(f).then((j) => onDone(f.name, j.name)).catch((e) => toast(e.message, "err"))}>▶ Build</button></>}>
     <div className="form">
       <div className="field"><label>name</label><TextIn value={f.name} disabled={rebuild} onChange={(v) => set("name", v)} /></div>
-      <div className="field"><label>how</label><Select value={f.method} options={[{ value: "auto", label: "auto (conda if found)" }, { value: "conda", label: "conda (brings Java 11)" }, { value: "venv", label: "venv (this machine's Java)" }]} onChange={(v) => set("method", v)} /></div>
+      <div className="field"><label>how</label><Select value={f.method} options={[{ value: "auto", label: "auto (conda if found)" }, { value: "conda", label: "conda (brings its own Java)" }, { value: "venv", label: "venv (this machine's Java)" }]} onChange={(v) => set("method", v)} /></div>
+      <div className="field"><label>Python</label><Select value={f.python} options={[{ value: "3.10", label: "3.10 (tested)" }, { value: "3.11", label: "3.11" }]} onChange={(v) => set("python", v)} /></div>
+      <div className="field"><label>Java {f.method === "venv" ? "(venv: this machine's)" : ""}</label><Select value={f.java} options={[{ value: "8", label: "8" }, { value: "11", label: "11 (tested)" }, { value: "17", label: "17" }]} onChange={(v) => set("java", v)} /></div>
       <div className="field"><label>CA bundle (pip, conda)</label><TextIn value={f.ca_bundle} placeholder="none" onChange={(v) => set("ca_bundle", v)} /></div>
       <div className="field"><label>Java truststore</label><TextIn value={f.truststore} placeholder="none" onChange={(v) => set("truststore", v)} /></div>
     </div>
-    <div className="note mt">Python 3.10 (+ Java 11 with conda), torch (CPU), the app's tested packages, the Snowflake connector, and Spark NLP for Healthcare in the licence's version; then a Spark start as a test. The CA files are this machine's own (for a company proxy that inspects HTTPS); empty them if not needed.</div>
+    <div className="note mt">Python and Java (with conda; a venv uses this machine's Java), torch (CPU), the app's tested packages, the Snowflake connector, and Spark NLP for Healthcare in the licence's version; then a Spark start as a test. The CA files are this machine's own (for a company proxy that inspects HTTPS); empty them if not needed.</div>
   </Modal>;
 }
 

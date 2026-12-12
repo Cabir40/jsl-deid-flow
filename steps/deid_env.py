@@ -5,7 +5,7 @@ With conda (found on the PATH, CONDA_EXE, or ~/miniconda3 / ~/anaconda3 / ~/mini
 with python=3.10 and openjdk=11 from conda-forge (no root needed). Without conda: a Python virtual environment (uv, else the
 app's Python) and the machine's own Java 11.
 
-params: name, method (auto | conda | venv), ca_bundle (a CA file: pip, conda and Java trust it; for a company proxy that
+params: name, method (auto | conda | venv), python (3.10 | 3.11), java (8 | 11 | 17: conda; a venv uses the machine's Java), ca_bundle (a CA file: pip, conda and Java trust it; for a company proxy that
 inspects HTTPS), truststore (Java's: a cacerts file), rebuild (an environment with this name is replaced)
 Writes <app home>/envs/<name>/ (the environment) and <app home>/envs/<name>.json (what the runs need to use it).
 """
@@ -74,22 +74,28 @@ root.mkdir(parents=True, exist_ok=True)
 t0 = time.time()
 
 # ---- 1. Python (+ Java)
+PYV, JV = str(P.get("python") or "3.10"), str(P.get("java") or "11")
+if PYV not in ("3.10", "3.11") or JV not in ("8", "11", "17"):
+    raise SystemExit("Error: Python 3.10 or 3.11, Java 8, 11 or 17 (what Spark 3.5, torch and transformers support)")
 method = P.get("method") or "auto"
 conda = find_conda() if method in ("auto", "conda") else None
 if method == "conda" and not conda:
     raise SystemExit("Error: no conda found (PATH, CONDA_EXE, ~/miniconda3 …): choose venv, or install Miniconda")
 if conda:
-    say(1, "conda environment: python 3.10 + openjdk 11")
-    sh([conda, "create", "-y", "-q", "-p", prefix, "--override-channels", "-c", "conda-forge", "python=3.10", "openjdk=11"], tls, "conda create")
+    say(1, f"conda environment: python {PYV} + openjdk {JV}")
+    sh([conda, "create", "-y", "-q", "-p", prefix, "--override-channels", "-c", "conda-forge", f"python={PYV}", f"openjdk={JV}"], tls, "conda create")
     py, java_home = prefix / "bin" / "python", prefix / "lib" / "jvm"
     method = "conda"
 else:
     say(1, "Python virtual environment (the machine's Java)")
     uv = shutil.which("uv")
     if uv:
-        sh([uv, "venv", "--seed", "--python", "3.10", prefix], tls, "uv venv")
+        sh([uv, "venv", "--seed", "--python", PYV, prefix], tls, "uv venv")
     else:
-        sh([sys.executable, "-m", "venv", prefix], tls, "venv")
+        exe = shutil.which(f"python{PYV}") or (sys.executable if sys.version.startswith(PYV + ".") else None)
+        if not exe:
+            raise SystemExit(f"Error: no python{PYV} on this machine for a venv: install it, or use conda (it brings its own)")
+        sh([exe, "-m", "venv", prefix], tls, "venv")
     py = prefix / "bin" / "python"
     jh = os.environ.get("JAVA_HOME")
     java = Path(jh) / "bin" / "java" if jh else shutil.which("java")
@@ -126,7 +132,8 @@ check = ("import json, os, sys, sparknlp, sparknlp_jsl, snowflake.connector, tor
          " s.sparkContext._jvm.java.lang.System.getProperty('java.version'), '· rows', n)")
 sh([py, "-c", check, lic, C.HOME / "cache" / "ivy2"], env, "the check")
 
-meta = {"name": name, "method": method, "python": str(py), "java_home": str(java_home), "env": {k: v for k, v in env.items() if k != "PATH"},
+jver = subprocess.run([str(java_home / "bin" / "java"), "-version"], capture_output=True, text=True).stderr.split('"')
+meta = {"name": name, "method": method, "python_version": PYV, "java_version": jver[1] if len(jver) > 1 else JV, "python": str(py), "java_home": str(java_home), "env": {k: v for k, v in env.items() if k != "PATH"},
         "path_prefix": [str(prefix / "bin"), str(java_home / "bin")], "jsl_version": keys["JSL_VERSION"], "public_version": keys.get("PUBLIC_VERSION"),
         "license": str(lic), "built": time.time(), "job": job.name, "ok": True}
 tmp = meta_f.with_suffix(".tmp")

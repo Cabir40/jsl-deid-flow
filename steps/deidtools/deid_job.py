@@ -319,7 +319,9 @@ def preview(cfg, mapping, table, n, out):
     free = [c for c, v in m.items() if c in df.columns and v in FREE]
     spark = start_spark(cfg)
     pipe, text_col = load_pipeline(cfg) if free else (None, None)
-    sdf = spark.createDataFrame(df.drop(columns=unmapped).astype(str).where(df.drop(columns=unmapped).notna(), None))
+    rows = df.drop(columns=unmapped).astype(str).where(df.drop(columns=unmapped).notna(), None)
+    # one partition: a pandas frame is otherwise split per CPU, each part a Python worker (slow on a big machine)
+    sdf = spark.createDataFrame(spark.sparkContext.parallelize([tuple(r) for r in rows.itertuples(index=False)], 1), ", ".join(f"`{c}` string" for c in rows.columns))
     res = deidentify(spark, cfg, [(table, None, column_map, free)], pipe, text_col, df_of=sdf).toPandas()
     before = df.drop(columns=unmapped).astype(str).where(df.drop(columns=unmapped).notna(), None)
     cols = [{"column": c, "action": m[c] or "keep", "out": f"{c}_DEID" if c in free else c} for c in before.columns]

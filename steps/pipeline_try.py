@@ -7,7 +7,7 @@ from __future__ import annotations
 import time
 
 from steps import nermodel as NM
-from steps.common import load_job, save_json, start_spark
+from steps.common import load_job, save_json, start_spark, text_df
 
 job, P, cfg = load_job()
 spark = start_spark(cfg)
@@ -16,7 +16,7 @@ from pyspark.ml import PipelineModel  # noqa: E402
 t0 = time.time()
 pm = PipelineModel.load(P["path"])
 print(f"loaded {P['pipeline']}: {len(pm.stages)} stages ({time.time() - t0:.0f} s)", flush=True)
-res = pm.transform(spark.createDataFrame([[P["text"]]]).toDF("text"))
+res = pm.transform(text_df(spark, P["text"]))
 deid = {}                                                    # mode -> the column of the first LightDeIdentification of that mode
 for st in pm.stages:
     if type(st).__name__ == "LightDeIdentification":

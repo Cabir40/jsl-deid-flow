@@ -3,6 +3,7 @@ scores whole notes with them in Spark; or uploaded ones, run with their own scor
 with questions.json and code/, run by vendor/model_worker.py.)"""
 from __future__ import annotations
 
+from steps.common import text_df
 import json
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ def score(spark, meta: dict, texts: list[str], batch: int = 1000) -> list[float 
     if meta.get("mode"):
         g = g.setMode(meta["mode"])
     key = "harmful_leak_prob" if meta.get("mode") == "harmful" else "phi_leak_prob"
-    pm = Pipeline(stages=[DocumentAssembler().setInputCol("text").setOutputCol("document"), g]).fit(spark.createDataFrame([[""]]).toDF("text"))
+    pm = Pipeline(stages=[DocumentAssembler().setInputCol("text").setOutputCol("document"), g]).fit(text_df(spark, ""))
     out: list[float | None] = [None] * len(texts)
     t0 = time.time()
     for a in range(0, len(texts), batch):

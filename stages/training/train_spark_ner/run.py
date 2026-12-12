@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from steps import nermodel as NM
-from steps.common import EXAMPLE_NOTE, C, load_job, save_json, start_spark
+from steps.common import EXAMPLE_NOTE, C, load_job, save_json, start_spark, text_df
 
 job, P, cfg = load_job()
 out_dir = C.place(cfg, "ner", P["output"])                   # models/ner/<name>
@@ -142,8 +142,8 @@ px = NM.prefix(P["output"])
 fr_emb = fitted.stages[0].copy().setInputCols(["splitter", "token"]).setOutputCol(f"{px}_embeddings")
 fr_ner = model.setInputCols(["splitter", "token", f"{px}_embeddings"]).setOutputCol(f"{px}_tags")
 conv = NerConverterInternal().setInputCols(["splitter", "token", f"{px}_tags"]).setOutputCol(f"{px}_chunk")
-hd = Pipeline(stages=NM.head()).fit(spark.createDataFrame([[""]]).toDF("text"))
-base = hd.transform(spark.createDataFrame([[EXAMPLE_NOTE]]).toDF("text"))
+hd = Pipeline(stages=NM.head()).fit(text_df(spark, ""))
+base = hd.transform(text_df(spark, EXAMPLE_NOTE))
 fragment = Pipeline(stages=[fr_emb, fr_ner, conv]).fit(base)
 meta = {"type": "spark_ner", "title": "Spark NER", "labels": labels, "reads": ["splitter", "token"], "chunk_col": f"{px}_chunk",
         "facts": {"trained on": ", ".join(x["name"] for x in P["train"]), "epochs": P["epochs"],

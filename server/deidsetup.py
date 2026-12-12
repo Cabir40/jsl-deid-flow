@@ -83,7 +83,10 @@ def build_env(cfg: dict, body: dict) -> Path:
         raise ValueError(f"the environment {name} is being built")
     if (env_root() / name).exists() and not body.get("rebuild"):
         raise ValueError(f"the environment {name} exists: tick 'build it again' to replace it")
-    p = {"name": name, "method": body.get("method") or "auto", "ca_bundle": str(body.get("ca_bundle") or "").strip(),
+    py, jv = str(body.get("python") or "3.10"), str(body.get("java") or "11")
+    if py not in ("3.10", "3.11") or jv not in ("8", "11", "17"):
+        raise ValueError("Python 3.10 or 3.11; Java 8, 11 or 17")
+    p = {"name": name, "method": body.get("method") or "auto", "python": py, "java": jv, "ca_bundle": str(body.get("ca_bundle") or "").strip(),
          "truststore": str(body.get("truststore") or "").strip(), "rebuild": bool(body.get("rebuild"))}
     return J.start(cfg, "deid_env", p, f"build environment {name}" + (" (again)" if p["rebuild"] else ""))
 

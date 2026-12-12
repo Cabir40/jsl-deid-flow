@@ -122,12 +122,12 @@ def cells(name: str, rs: dict, info: dict, text: str, jsl: str) -> list[tuple[st
                f"model, `{name}_model`.") + " You need a Spark NLP for Healthcare licence file.", False),
            (M, "## Setup", False), (K, LICENCE, False), (K, INSTALL, False), (K, IMPORTS, True),
            (M, "## Spark session", False), (K, START, False), (K, VERSIONS, True),
-           (M, "## Example text", False), (K, f"text = {_block(text)}\n\ndata = spark.createDataFrame([[text]]).toDF(\"text\")", True)]
+           (M, "## Example text", False), (K, f"text = {_block(text)}\n\ndata = spark.createDataFrame(spark.sparkContext.parallelize([(text,)], 1), [\"text\"])", True)]
     if not rs.get("model"):
         files, ann = _definition(rs)
         out += [(M, f"## {name}: rules", False), (K, files, True), (M, f"## {approach} with its parameters", False), (K, ann, True),
                 (M, "## Pipeline: fit and transform", False), (K, HEAD, True),
-                (K, 'pipeline = Pipeline(stages=[\n    document_assembler,\n    tokenizer,\n    matcher\n])\n\nempty_data = spark.createDataFrame([[""]]).toDF("text")\n'
+                (K, 'pipeline = Pipeline(stages=[\n    document_assembler,\n    tokenizer,\n    matcher\n])\n\nempty_data = spark.createDataFrame(spark.sparkContext.parallelize([("",)], 1), ["text"])\n'
                     "model = pipeline.fit(empty_data)\n\nresult = model.transform(data)", True),
                 (M, "## Result", False), (K, SHOW + "\n\nshow_chunks(result)", True),
                 (M, "## Save the model", False), (K, f'MODEL_PATH = os.path.abspath("{name}_model")\n\nmodel.stages[-1].write().overwrite().save(MODEL_PATH)\nprint("saved", type(model.stages[-1]).__name__)', True)]
