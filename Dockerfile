@@ -42,7 +42,9 @@ COPY stages/ stages/
 COPY steps/ steps/
 COPY vendor/ vendor/
 COPY models/ models/
+COPY presets/ presets/
 COPY config.default.yaml downloads.yaml run.sh ./
+COPY docker/requirements.txt docker/requirements.txt
 COPY docker/entrypoint.sh /entrypoint.sh
 COPY --from=web /web/dist web/dist
 RUN chmod +x /entrypoint.sh && python -c "import sparknlp, sparknlp_jsl, torch, transformers, fastapi; print('spark-nlp', sparknlp.version(), '| torch', torch.__version__)"

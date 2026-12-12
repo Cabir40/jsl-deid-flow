@@ -1,0 +1,19 @@
+Name : Hendrickson, Ora, Record date: 2093-01-13, MR #719435.
+Dr. John Green, ID: 1231511863, IP 203.120.223.13.
+He is a 60-year-old male was admitted to the Day Hospital for cystectomy on 01/13/93.
+Patient's VIN : 1HGBH41JXMN109286, SSN #333-44-6666, Driver's license no: A334455B.
+Phone (302) 786-5227, 0295 Keats Street, San Francisco, E-MAIL: smith@gmail.com.
+"Email: medunites@firsthospital.com",
+Phone: (818) 342-7353""",
+Email: medunites@firsthospital.com""",
+Phone: +13183776066""",
+Phone: +12027837380""", "Phone: +1 (302) 786-5227" TSICU Admission 65332 on 24/06/2019 by ambulance VIN 4Y1SL65848Z411439 Harbor Hospital
+----------------------------------
+36 Park Avenue, 95108, San Diego, CA, USA
+Email: medunites@firsthospital.com,
+Phone: (818) 342-7353
+Cocke County Baptist Hospital , 0295 Keats Street, 12345, TX 55555-4444. Phone: (818) 342-7353 Fax No.: (818) 342-7354, SSN# 332255677, The other is ssN: 333-44-6666.
+Phone: (818) 342-7353.
+Email: medunites@firsthospital.com
+Emergency contact phone: (555) 123-4567.
+Additional phone number: (310) 987-6543.

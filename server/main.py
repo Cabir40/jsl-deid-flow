@@ -159,6 +159,88 @@ def app_update():
     return r
 
 
+# ---------------------------------------------------------------- De-identification (structured + free text, Snowflake)
+
+def _deid(fn, *a):
+    try:
+        return fn(*a)
+    except FileNotFoundError as e:
+        bad(e, 404)
+    except (ValueError, OSError) as e:
+        bad(e)
+
+
+@app.get("/api/deid")
+def deid_state():
+    """the De-identification page: environments, Snowflake connections (no tokens), mappings, the actions a mapping can use"""
+    from . import deidsetup as D
+    return {"envs": D.envs(), "connections": D.connections(), "mappings": D.mappings(), "actions": D.ACTIONS, "ca": D.ca_default()}
+
+
+@app.post("/api/deid/envs")
+def deid_env_build(body: dict = Body(...)):
+    from . import deidsetup as D
+    c = cfg()
+    return JI.summary(c, _deid(D.build_env, c, body))
+
+
+@app.delete("/api/deid/envs/{name}")
+def deid_env_delete(name: str):
+    from . import deidsetup as D
+    return _deid(D.delete_env, cfg(), name)
+
+
+@app.post("/api/deid/connections")
+def deid_conn_save(body: dict = Body(...)):
+    from . import deidsetup as D
+    return _deid(D.save_connection, body)
+
+
+@app.delete("/api/deid/connections/{name}")
+def deid_conn_delete(name: str):
+    from . import deidsetup as D
+    return _deid(D.delete_connection, name)
+
+
+@app.post("/api/deid/connections/{name}/test")
+def deid_conn_test(name: str, body: dict = Body(...)):
+    """{env}: connect with the environment's Snowflake connector: user, role, warehouse, databases"""
+    from . import deidsetup as D
+    return _deid(D.ask, name, str(body.get("env") or ""), "test")
+
+
+@app.post("/api/deid/mappings")
+def deid_map_save(body: dict = Body(...)):
+    from . import deidsetup as D
+    return _deid(D.save_mapping, body)
+
+
+@app.get("/api/deid/mappings/{name}")
+def deid_map_get(name: str):
+    from . import deidsetup as D
+    return _deid(D.get_mapping, name)
+
+
+@app.delete("/api/deid/mappings/{name}")
+def deid_map_delete(name: str):
+    from . import deidsetup as D
+    return _deid(D.delete_mapping, name)
+
+
+@app.post("/api/deid/mappings/{name}/check")
+def deid_map_check(name: str, body: dict = Body(...)):
+    """{connection, env}: the mapping against Snowflake's columns"""
+    from . import deidsetup as D
+    return _deid(D.check_mapping, name, str(body.get("connection") or ""), str(body.get("env") or ""))
+
+
+@app.post("/api/deid/runs")
+def deid_run_start(body: dict = Body(...)):
+    from . import deidsetup as D
+    c = cfg()
+    return JI.summary(c, _deid(D.start_run, c, body))
+
+
 @app.post("/api/jobs/{name}/pin")
 def pin_job(name: str, body: dict = Body(...)):
     """{on}: a favourite or not"""

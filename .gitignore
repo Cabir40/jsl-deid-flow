@@ -28,6 +28,8 @@ data/**
 library/
 outputs/
 runs/
+envs/
+deid/
 flows/
 /custom_pipelines/
 notebooks/

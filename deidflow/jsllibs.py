@@ -56,6 +56,12 @@ def status(cfg: dict) -> dict:
 
 def activate(cfg: dict) -> None:
     """before the first import of sparknlp: the licence's version on sys.path (and on Spark's Python workers' path)"""
+    if os.environ.get("DEIDFLOW_ENV"):                 # a De-identification environment: its own libraries, nothing else
+        w, b = wanted(cfg), built_in()
+        if w and tuple(b) != tuple(w):
+            raise SystemExit(f"Error: the environment {os.environ['DEIDFLOW_ENV']} has Spark NLP for Healthcare {b[0]}, the licence is for "
+                             f"{w[0]}: build the environment again (De-identification -> Environments)")
+        return
     st = status(cfg)
     if not st["ok"]:
         have = st["installed"][0] if st["installed"] else "none"

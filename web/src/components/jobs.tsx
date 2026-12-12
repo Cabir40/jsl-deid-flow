@@ -5,7 +5,7 @@ import { ExampleResult, Fold } from "./example";
 import { Chart, Modal, Pill, ProgressBar, Select, Spark, useApp } from "./ui";
 
 const STEP_NAME: Record<string, string> = { rule_based: "rule-based model", build_pipeline: "pipeline", custom_pipeline: "custom pipeline", build_many: "build several", pipeline_try: "pipeline test", pipeline_notebook: "example notebook", prediction: "prediction", code_filter: "code filter", audit: "PHI leak check", train_bert: "training", flow_run: "flow run", fetch: "import", notebook: "notebook", split_data: "data split", merge_conll: "merge CoNLLs",
-  train_spark_ner: "Spark NER training", label_filter: "label filter", label_checker: "label checker", update_libs: "library update", pretrained_ner: "pretrained NER", decision_model: "DecisionModel" };
+  train_spark_ner: "Spark NER training", label_filter: "label filter", label_checker: "label checker", update_libs: "library update", pretrained_ner: "pretrained NER", decision_model: "DecisionModel", deid_env: "environment build", deid_run: "de-identification" };
 
 /** masked text: <LABEL> placeholders in blue */
 export function Masked({ text }: { text: string }) {

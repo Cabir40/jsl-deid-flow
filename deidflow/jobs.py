@@ -23,10 +23,11 @@ NOISE = re.compile(r"^\[progress\]|\d+%\||it/s\]|s/it\]|^\s*(\x1b)?\[A\s*$|^Load
 
 # never hidden, even when they look like noise: why Spark could not start (its jar download, Java)
 KEEP = re.compile(r"UNRESOLVED|unresolved dependency|Server access error|PKIX|SSLHandshake|certificat|Connection (refused|timed out)|"
-                  r"UnknownHost|JAVA_HOME|java: (command )?not found|Exception in thread|^\tbatch \d+: |^\talready done:", re.I)
+                  r"UnknownHost|JAVA_HOME|java: (command )?not found|Exception in thread|^\tbatch \S+: |^\talready done:", re.I)
 
 
-def start(cfg: dict, step: str, params: dict, label: str = "") -> Path:
+def start(cfg: dict, step: str, params: dict, label: str = "", python: str | None = None, env: dict | None = None) -> Path:
+    """python: another Python than the app's (a De-identification environment); env: environment variables for the job"""
     runs = Path(cfg["runs_dir"]); runs.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     for i in range(1, 27):                                   # two jobs in the same second: ..._step, ...b_step, ...
@@ -38,11 +39,12 @@ def start(cfg: dict, step: str, params: dict, label: str = "") -> Path:
             continue
     else:
         raise RuntimeError(f"too many {step} jobs started in one second")
-    info = {"step": step, "label": label, "params": params, "config": cfg["_path"], "started": time.time()}
+    info = {"step": step, "label": label, "params": params, "config": cfg["_path"], "started": time.time(), **({"python": python} if python else {})}
     (job / "job.json").write_text(json.dumps(info, indent=1, default=str))
     q = shlex.quote
     import stages as REG                                     # a stage's job: stages/<category>/<stage>/run.py
-    inner = (f"echo $$ > {q(str(job / 'pid'))}; {q(cfg['python'])} -u -m {REG.step_module(step)} --job {q(str(job))} "
+    envs = "".join(f"export {k}={q(str(v))}; " for k, v in (env or {}).items() if k.replace("_", "").isalnum())
+    inner = (f"echo $$ > {q(str(job / 'pid'))}; {envs}{q(python or cfg['python'])} -u -m {REG.step_module(step)} --job {q(str(job))} "
              f"> {q(str(job / 'log.txt'))} 2>&1; echo $? > {q(str(job / 'exit_code'))}")
     # fully detached: a helper shell starts the job in its own session and exits at once, so the job is no child of
     # this server (stopping or restarting the server, however it is done, never takes a running job with it)

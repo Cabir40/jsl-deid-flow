@@ -27,6 +27,12 @@ export interface Commit { hash: string; time: number; author: string; subject: s
 /** this install's git state (server/appupdate.py) */
 export interface AppVersion { git: boolean; docker?: boolean; why?: string; branch?: string; head?: Commit; upstream?: string | null; behind?: number; ahead?: number;
   new?: Commit[]; files?: string[]; dirty?: string[]; running?: string[]; fetched?: number; error?: string | null }
+/** the De-identification page (server/deidsetup.py) */
+export interface DeidEnv { name: string; method: string; python: string; java_home: string; jsl_version: string; public_version: string; built: number; job: string; ok: boolean; exists: boolean }
+export interface DeidMapSummary { tables: number; columns: number; actions: Record<string, number>; free_text_tables: string[]; unknown: Record<string, string[]> }
+export interface DeidMapping { name: string; database: string; schema: string; source?: string | null; saved?: number; tables: Record<string, Record<string, string>>; summary: DeidMapSummary }
+export interface DeidState { envs: DeidEnv[]; connections: { name: string; account: string; user: string; role: string; warehouse: string; has_token: boolean; saved: number }[];
+  mappings: ({ name: string; database: string; schema: string; source?: string | null; saved?: number } & DeidMapSummary)[]; actions: string[]; ca: { ca_bundle: string; truststore: string } }
 /** what deleting a job does: why it can't be (problem), and the flow boxes that show it (again: Run flow would run the box again) */
 export interface JobDelete { name: string; label: string; step: string; size: number; problem: string | null; report: string | null; flows: { flow: string; box: string; again: boolean }[] }
 export interface Artifact { id: string; kind: string; ref: string; source: "config" | "app"; origin: "config" | "library" | "app"; path: string | null; exists: boolean | null; detail: string; size?: number | null; from?: string | null }
@@ -150,6 +156,17 @@ export const api = {
   job: (name: string, lines = 200) => req<Job>(`/api/jobs/${e(name)}?lines=${lines}`),
   appVersion: (fetch = false) => req<AppVersion>(`/api/app/version?fetch=${fetch}`),
   appUpdate: () => req<{ pulled: number; from?: string; to: string; web: boolean; notes: string[] }>("/api/app/update", send("POST", {})),
+  deid: () => req<DeidState>("/api/deid"),
+  deidEnvBuild: (b: { name: string; method: string; ca_bundle: string; truststore: string; rebuild: boolean }) => req<Job>("/api/deid/envs", send("POST", b)),
+  deidEnvDelete: (name: string) => req<any>(`/api/deid/envs/${e(name)}`, send("DELETE")),
+  deidConnSave: (b: Record<string, string>) => req<any>("/api/deid/connections", send("POST", b)),
+  deidConnDelete: (name: string) => req<any>(`/api/deid/connections/${e(name)}`, send("DELETE")),
+  deidConnTest: (name: string, env: string) => req<{ user: string; role: string; warehouse: string; version: string; databases: string[] }>(`/api/deid/connections/${e(name)}/test`, send("POST", { env })),
+  deidMapSave: (b: Record<string, any>) => req<DeidMapping>("/api/deid/mappings", send("POST", b)),
+  deidMap: (name: string) => req<DeidMapping>(`/api/deid/mappings/${e(name)}`),
+  deidMapDelete: (name: string) => req<any>(`/api/deid/mappings/${e(name)}`, send("DELETE")),
+  deidMapCheck: (name: string, connection: string, env: string) => req<{ tables: { table: string; in_snowflake: boolean; unmapped: string[]; not_in_snowflake: string[]; columns: number }[]; only_in_snowflake: string[] }>(`/api/deid/mappings/${e(name)}/check`, send("POST", { connection, env })),
+  deidRun: (b: Record<string, any>) => req<Job>("/api/deid/runs", send("POST", b)),
   pinJob: (name: string, on: boolean) => req<{ name: string; pinned: boolean }>(`/api/jobs/${e(name)}/pin`, send("POST", { on })),
   jobsDeleteCheck: (names: string[]) => req<{ jobs: JobDelete[] }>("/api/jobs/delete", send("POST", { names, check: true })),
   jobsDelete: (names: string[]) => req<{ deleted: string[]; size: number }>("/api/jobs/delete", send("POST", { names })),

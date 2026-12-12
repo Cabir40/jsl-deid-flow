@@ -4,6 +4,7 @@ import { AppCtx } from "./components/ui";
 import { FlowPage } from "./flow/FlowPage";
 import { LibraryPage } from "./pages/library";
 import { ConfigPage } from "./pages/config";
+import { DeidPage } from "./pages/deid";
 import { UpdateApp } from "./components/update";
 import { JobsPage, Overview, StagePage } from "./pages/pages";
 import { stageOfJob, stagePage } from "./stages";
@@ -88,6 +89,7 @@ export function App() {
   else if (page === "jobs") body = <JobsPage name={parts[1] ? decodeURIComponent(parts[1]) : undefined} />;
   else if (page === "data") body = <LibraryPage />;
   else if (page === "config") body = <ConfigPage />;
+  else if (page === "deid") body = <DeidPage />;
   else body = <FlowPage edit={parts[1] === "edit"} />;
 
   return (
@@ -99,6 +101,7 @@ export function App() {
           {nav("#/flow", "◈", "Flow")}
           {nav("#/overview", "⌂", "Overview", running.length || undefined)}
           {nav("#/data", "◫", "Data & models")}
+          {nav("#/deid", "⛨", "De-identification")}
           {(cfg?.groups || []).filter((g) => g.stages.length).map((g) => <Fragment key={g.key}>
             <h6>{g.label}</h6>
             {g.stages.map((s) => nav(`#/stage/${s}`, cfg!.stages[s].icon, stagePage(cfg, s)!.title, runningOf(s) || undefined))}

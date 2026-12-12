@@ -108,9 +108,18 @@ def place(cfg: dict, kind: str, *parts: str, make: bool = True) -> Path:
 
 
 def ensure_layout(cfg: dict) -> None:
-    """every layout folder exists"""
+    """every layout folder exists; the repo's built-in rule sets (presets/rule_based/) are copied in when a model of that
+    name is not there yet (one the user made or changed is never replaced)"""
     for kind in LAYOUT:
         place(cfg, kind)
+    presets = APP_DIR / "presets" / "rule_based"
+    for d in sorted(presets.iterdir()) if presets.is_dir() else []:
+        dst = place(cfg, "rule_based", d.name, make=False)
+        if d.is_dir() and (d / "rules.yaml").exists() and not dst.exists():
+            dst.mkdir(parents=True)
+            for f in ("rules.yaml", "example.txt"):
+                if (d / f).exists():
+                    shutil.copy2(d / f, dst / f)
 
 
 def resolve(cfg: dict, p: str | Path) -> Path:
