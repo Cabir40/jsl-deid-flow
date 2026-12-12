@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { api, type DeidMapping, type DeidState, type Job } from "../api";
+import { api, type DeidMapping, type DeidState, type DeidTableInfo, type Job } from "../api";
 import { DeidPreviewResult } from "../components/deidPreview";
 import { JobDetail, JobsTable } from "../components/jobs";
 import { Modal, NumIn, Select, TextIn, useApp } from "../components/ui";
@@ -383,14 +383,37 @@ export function DeidRunsPage() {
   return <div className="scroll"><div className="head"><h1>De-identification runs</h1><span className="sub">pick tables, run them; start more while others run</span></div><Runs st={st} /></div>;
 }
 
+function tableSize(bytes?: number | null) {
+  if (bytes == null) return "—";
+  if (bytes > 0 && bytes < 10000) return "<0.01 MB";
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(2)} MB`;
+}
+
 function Runs({ st }: { st: DeidState }) {
   const { toast, reloadJobs } = useApp();
   const [f, set] = useRunForm(st);
-  const [m] = usePoll(() => (f.mapping ? api.deidMap(f.mapping) : Promise.resolve(null as any)), 0, [f.mapping]);
+  const [mapping] = usePoll(() => f.mapping ? api.deidMap(f.mapping) : Promise.resolve(null), 0, [f.mapping]);
+  const m = mapping?.name === f.mapping ? mapping : null;
+  const [snapshot, setSnapshot] = useState<{ key: string; info: DeidTableInfo } | null>(null);
+  const [loadingInfo, setLoadingInfo] = useState(false);
+  const infoKey = JSON.stringify([f.env, f.source, f.mapping, m?.saved]);
+  const info = snapshot?.key === infoKey ? snapshot.info : null;
+  const updateInfo = async () => {
+    setLoadingInfo(true);
+    try {
+      const result = await api.deidTableInfo(f.mapping, f.source, f.env);
+      setSnapshot({ key: infoKey, info: result });
+    } catch (e: any) {
+      toast(e.message, "err");
+    } finally {
+      setLoadingInfo(false);
+    }
+  };
   const [jobs, reloadRuns] = usePoll(() => api.jobs("deid_run"), 4000);
   const [q, setQ] = useState(""), [sel, setSel] = useState<string | null>(null);
   const runs = (jobs || []).filter((j) => !j.params?.preview);
   const tables = m ? Object.keys(m.tables) : [];
+  const available = info && tables.filter((t) => info.tables[t] && !info.tables[t].error).length;
   const last = useMemo(() => {                                          // each table's newest run of this mapping
     const o: Record<string, Job> = {};
     for (const j of runs) if (j.params?.mapping === f.mapping) for (const t of (j.params?.tables?.length ? j.params.tables : tables)) if (!o[t]) o[t] = j;
@@ -411,12 +434,26 @@ function Runs({ st }: { st: DeidState }) {
         {m && <div className="mt">
           <div className="row" style={{ gap: 10, alignItems: "center" }}><b style={{ fontSize: 12.5 }}>tables</b>
             <input className="in" style={{ width: 220 }} placeholder="find…" value={q} onChange={(e) => setQ(e.target.value)} />
-            <span className="link" onClick={() => set("tables", [...new Set([...picked, ...shown])])}>pick all shown</span><span className="link" onClick={() => set("tables", [])}>none</span></div>
+            <span className="link" onClick={() => set("tables", [...new Set([...picked, ...shown])])}>pick all shown</span><span className="link" onClick={() => set("tables", [])}>none</span>
+            <span className="spacer" />
+            {info && <span className="dim">Updated {fmtTime(info.updated)} · {available} of {tables.length} tables found</span>}
+            <button className="btn" disabled={loadingInfo || !f.source || !st.envs.some((x) => x.name === f.env && x.exists)}
+              title="Read metadata for all mapped tables from the selected source and environment" onClick={updateInfo}>
+              {loadingInfo ? "Updating…" : "Update table info"}
+            </button></div>
           <div style={{ maxHeight: 380, overflow: "auto" }} className="mt">
-            <table className="dt"><thead><tr><th /><th>table</th><th>columns</th><th>de-identified</th><th>free text</th><th>last run</th></tr></thead>
+            <table className="dt"><thead><tr><th /><th>table</th><th>mapped cols</th><th>source cols</th><th>rows</th>
+              <th title="Snowflake metadata bytes or total local Parquet file size">size</th><th>de-identified</th><th>free text</th><th>last run</th></tr></thead>
               <tbody>{shown.map((t) => { const v = Object.values(m.tables[t] as Record<string, string>), on = picked.includes(t), l = last[t];
+                const stats = info?.tables[t];
+                const mismatch = stats?.columns != null && stats.columns !== v.length;
                 return <tr key={t} className={`click ${on ? "sel" : ""}`} onClick={() => set("tables", on ? picked.filter((x) => x !== t) : [...picked, t])}>
-                  <td><input type="checkbox" readOnly checked={on} /></td><td className="mono">{t}</td><td className="mono">{v.length}</td><td className="mono">{v.filter((a) => a && a !== "free_text").length}</td>
+                  <td><input type="checkbox" readOnly checked={on} /></td><td className="mono">{t}</td><td className="mono">{v.length}</td>
+                  <td className={mismatch ? "mono y" : "mono"} title={mismatch ? "Source and mapping column counts differ" : stats?.error}>
+                    {info && !stats ? "Unavailable" : stats?.error ? "Read error" : stats?.columns ?? "—"}</td>
+                  <td className="mono">{stats?.rows?.toLocaleString() ?? "—"}</td>
+                  <td className="mono nw" title={stats?.bytes == null ? undefined : `${stats.bytes.toLocaleString()} bytes`}>{tableSize(stats?.bytes)}</td>
+                  <td className="mono">{v.filter((a) => a && a !== "free_text").length}</td>
                   <td className={`mono ${v.includes("free_text") ? "y" : "dim"}`}>{v.filter((a) => a === "free_text").length || "—"}</td>
                   <td className="nw">{l ? <span className={l.status === "done" ? "g" : l.status === "running" ? "y" : l.status === "failed" ? "r" : "dim"} onClick={(e) => { e.stopPropagation(); setSel(l.name); }}>{l.status} · {fmtTime(l.started)}</span> : <span className="dim">—</span>}</td></tr>; })}</tbody></table>
           </div></div>}

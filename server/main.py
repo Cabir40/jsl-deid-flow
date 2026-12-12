@@ -227,6 +227,12 @@ def deid_map_delete(name: str):
     return _deid(D.delete_mapping, name)
 
 
+@app.post("/api/deid/mappings/{name}/table-info")
+def deid_table_info(name: str, body: dict = Body(...)):
+    from . import deidsetup as D
+    return _deid(D.table_info, name, str(body.get("connection") or ""), str(body.get("env") or ""))
+
+
 @app.post("/api/deid/mappings/{name}/check")
 def deid_map_check(name: str, body: dict = Body(...)):
     """{connection, env}: the mapping against Snowflake's columns"""

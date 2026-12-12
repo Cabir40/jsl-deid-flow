@@ -28,6 +28,10 @@ export interface Commit { hash: string; time: number; author: string; subject: s
 export interface AppVersion { git: boolean; docker?: boolean; why?: string; branch?: string; head?: Commit; upstream?: string | null; behind?: number; ahead?: number;
   new?: Commit[]; files?: string[]; dirty?: string[]; running?: string[]; fetched?: number; error?: string | null }
 /** the De-identification page (server/deidsetup.py) */
+export interface DeidTableInfo {
+  updated: number;
+  tables: Record<string, { columns?: number | null; rows?: number | null; bytes?: number | null; error?: string }>;
+}
 export interface DeidEnv { name: string; method: string; python: string; java_home: string; jsl_version: string; public_version: string; built: number; job: string; ok: boolean; exists: boolean }
 export interface DeidMapSummary { tables: number; columns: number; actions: Record<string, number>; free_text_tables: string[]; unknown: Record<string, string[]> }
 export interface DeidMapping { name: string; database: string; schema: string; source?: string | null; saved?: number; tables: Record<string, Record<string, string>>; summary: DeidMapSummary }
@@ -167,6 +171,7 @@ export const api = {
   deidMapSave: (b: Record<string, any>) => req<DeidMapping>("/api/deid/mappings", send("POST", b)),
   deidMap: (name: string) => req<DeidMapping>(`/api/deid/mappings/${e(name)}`),
   deidMapDelete: (name: string) => req<any>(`/api/deid/mappings/${e(name)}`, send("DELETE")),
+  deidTableInfo: (name: string, connection: string, env: string) => req<DeidTableInfo>(`/api/deid/mappings/${e(name)}/table-info`, send("POST", { connection, env })),
   deidMapCheck: (name: string, connection: string, env: string) => req<{ tables: { table: string; in_snowflake: boolean; unmapped: string[]; not_in_snowflake: string[]; columns: number }[]; only_in_snowflake: string[] }>(`/api/deid/mappings/${e(name)}/check`, send("POST", { connection, env })),
   deidRun: (b: Record<string, any>) => req<Job>("/api/deid/runs", send("POST", b)),
   deidTry: (b: Record<string, any>) => req<Job>("/api/deid/try", send("POST", b)),

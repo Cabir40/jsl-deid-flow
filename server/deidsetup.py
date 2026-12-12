@@ -177,7 +177,7 @@ def connection_params(name: str) -> dict:
 ASK = r'''
 import json, sys
 import snowflake.connector
-c = json.load(open(sys.argv[1])); what = sys.argv[2]; a = json.loads(sys.argv[3])
+c = json.load(open(sys.argv[1])); c.pop("type", None); what = sys.argv[2]; a = json.loads(sys.argv[3])
 with snowflake.connector.connect(**{k: v for k, v in c.items() if v}, login_timeout=40) as conn, conn.cursor() as cur:
     if what == "test":
         u = cur.execute("SELECT CURRENT_USER(), CURRENT_ROLE(), CURRENT_WAREHOUSE(), CURRENT_VERSION()").fetchone()
@@ -303,6 +303,22 @@ def save_mapping(body: dict) -> dict:
 def delete_mapping(name: str) -> dict:
     (_map_dir() / f"{_name(name, 'mapping')}.json").unlink(missing_ok=True)
     return {"deleted": name}
+
+
+def table_info(name: str, conn: str, env_name: str) -> dict:
+    mapping = get_mapping(name)
+    source = connection(conn)
+    runtime = env(env_name)
+    script = C.APP_DIR / "steps" / "deidtools" / "table_info.py"
+    args = {"database": mapping["database"], "schema": mapping["schema"], "tables": list(mapping["tables"])}
+    try:
+        proc = subprocess.run([runtime["python"], str(script), source["_file"]], input=json.dumps(args),
+                              capture_output=True, text=True, timeout=120, env={**os.environ, **env_vars(runtime)})
+    except subprocess.TimeoutExpired:
+        raise ValueError("Table info timed out after 120 seconds. Check the source and retry.") from None
+    if proc.returncode:
+        raise ValueError("Unable to read table info. Test the connection and check metadata access in the selected environment.")
+    return {"tables": json.loads(proc.stdout.strip().splitlines()[-1]), "updated": time.time()}
 
 
 def check_mapping(name: str, conn: str, env_name: str) -> dict:
