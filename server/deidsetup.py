@@ -74,7 +74,7 @@ def env(name: str) -> dict:
 def env_vars(m: dict) -> dict:
     """the variables a job in this environment needs: its Java, its PATH, the CA settings it was built with"""
     return {**m.get("env", {}), "JAVA_HOME": m["java_home"], "PATH": ":".join([*m.get("path_prefix", []), os.environ.get("PATH", "")]),
-            "PYTHONNOUSERSITE": "1", "DEIDFLOW_ENV": m["name"]}
+            "PYTHONNOUSERSITE": "1", "DEIDFLOW_ENV": m["name"], "PYSPARK_PYTHON": m["python"]}      # Spark's workers: the same Python
 
 
 def build_env(cfg: dict, body: dict) -> Path:
@@ -84,8 +84,8 @@ def build_env(cfg: dict, body: dict) -> Path:
     if (env_root() / name).exists() and not body.get("rebuild"):
         raise ValueError(f"the environment {name} exists: tick 'build it again' to replace it")
     py, jv = str(body.get("python") or "3.10"), str(body.get("java") or "11")
-    if py not in ("3.10", "3.11") or jv not in ("8", "11", "17"):
-        raise ValueError("Python 3.10 or 3.11; Java 8, 11 or 17")
+    if py not in ("3.10", "3.11", "3.12") or jv not in ("8", "11", "17"):
+        raise ValueError("Python 3.10, 3.11 or 3.12; Java 8, 11 or 17")
     p = {"name": name, "method": body.get("method") or "auto", "python": py, "java": jv, "ca_bundle": str(body.get("ca_bundle") or "").strip(),
          "truststore": str(body.get("truststore") or "").strip(), "rebuild": bool(body.get("rebuild"))}
     return J.start(cfg, "deid_env", p, f"build environment {name}" + (" (again)" if p["rebuild"] else ""))
@@ -264,8 +264,11 @@ def save_mapping(body: dict) -> dict:
     """{name, database, schema, tables | text (the JSON) | path (a file on this machine) | url (a download link)}"""
     name = _name(body.get("name"), "mapping")
     db, sc = str(body.get("database") or "").strip().upper(), str(body.get("schema") or "").strip().upper()
-    if not re.fullmatch(r"[A-Z0-9_$]+", db) or not re.fullmatch(r"[A-Z0-9_$]+", sc):
-        raise ValueError("database and schema: Snowflake names (letters, digits, _ $)")
+    for what, v in (("database", db), ("schema", sc)):
+        if not v:
+            raise ValueError(f"{what} is empty: type the Snowflake {what} these tables are in (the grey text is only an example)")
+        if not re.fullmatch(r"[A-Z0-9_$]+", v):
+            raise ValueError(f"{what} {v!r}: a Snowflake name (letters, digits, _ $)")
     src = None
     if body.get("tables") is not None:
         tables = body["tables"]

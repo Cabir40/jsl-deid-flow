@@ -65,7 +65,7 @@ function EnvModal({ st, name, rebuild, close, onDone }: { st: DeidState; name: s
     <div className="form">
       <div className="field"><label>name</label><TextIn value={f.name} disabled={rebuild} onChange={(v) => set("name", v)} /></div>
       <div className="field"><label>how</label><Select value={f.method} options={[{ value: "auto", label: "auto (conda if found)" }, { value: "conda", label: "conda (brings its own Java)" }, { value: "venv", label: "venv (this machine's Java)" }]} onChange={(v) => set("method", v)} /></div>
-      <div className="field"><label>Python</label><Select value={f.python} options={[{ value: "3.10", label: "3.10 (tested)" }, { value: "3.11", label: "3.11" }]} onChange={(v) => set("python", v)} /></div>
+      <div className="field"><label>Python</label><Select value={f.python} options={[{ value: "3.10", label: "3.10 (tested)" }, { value: "3.11", label: "3.11" }, { value: "3.12", label: "3.12" }]} onChange={(v) => set("python", v)} /></div>
       <div className="field"><label>Java {f.method === "venv" ? "(venv: this machine's)" : ""}</label><Select value={f.java} options={[{ value: "8", label: "8" }, { value: "11", label: "11 (tested)" }, { value: "17", label: "17" }]} onChange={(v) => set("java", v)} /></div>
       <div className="field"><label>CA bundle (pip, conda)</label><TextIn value={f.ca_bundle} placeholder="none" onChange={(v) => set("ca_bundle", v)} /></div>
       <div className="field"><label>Java truststore</label><TextIn value={f.truststore} placeholder="none" onChange={(v) => set("truststore", v)} /></div>
@@ -117,9 +117,9 @@ function Maps({ st, open, close }: SecP) {
     let f: Record<string, string> = { name: "", database: "", schema: "", how: "upload", text: "", file: "", path: "", url: "" };
     const Body = () => { const [g, setG] = useState(f); const set = (k: string, v: string) => { f = { ...f, [k]: v }; setG(f); };
       return <><div className="form">
-        <div className="field"><label>name</label><TextIn value={g.name} placeholder="EDW_STG_CLINICAL" onChange={(v) => set("name", v)} /></div>
-        <div className="field"><label>database</label><TextIn value={g.database} placeholder="EDW_STG" onChange={(v) => set("database", v)} /></div>
-        <div className="field"><label>schema</label><TextIn value={g.schema} placeholder="CLINICAL" onChange={(v) => set("schema", v)} /></div></div>
+        <div className="field"><label>name</label><TextIn value={g.name} placeholder="e.g. cerner_deid_map" onChange={(v) => set("name", v)} /></div>
+        <div className="field"><label>database</label><TextIn value={g.database} placeholder="e.g. RAW_STG" onChange={(v) => set("database", v)} /></div>
+        <div className="field"><label>schema</label><TextIn value={g.schema} placeholder="e.g. CERNER" onChange={(v) => set("schema", v)} /></div></div>
         <div className="seg mt">{[["upload", "upload"], ["path", "a path here"], ["url", "a link"]].map(([k, l]) => <a key={k} className={g.how === k ? "on" : ""} onClick={() => set("how", k)}>{l}</a>)}</div>
         <div className="mt">{g.how === "upload" ? <><input className="in" type="file" accept=".json,application/json" onChange={(e) => { const x = e.target.files?.[0]; if (x) x.text().then((t) => { set("text", t); set("file", x.name); if (!f.name) set("name", x.name.replace(/\.json$/i, "")); }); }} />
           {g.file && <div className="help">{g.file} · {(g.text.length / 1024).toFixed(0)} KB</div>}</>

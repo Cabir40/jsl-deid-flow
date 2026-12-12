@@ -60,7 +60,7 @@ if conf.get("snowflake"):
     (out / "snowflake_secret.json").write_text(json.dumps({"password": ""}, indent=1) + "\n")
 keys = json.loads(Path(cfg["license"]).read_text())
 jsl, nlp = keys.get("JSL_VERSION"), keys.get("PUBLIC_VERSION")
-req = (C.APP_DIR / "docker" / "requirements.txt").read_text() + "snowflake-connector-python\nstriprtf\nbeautifulsoup4\nlxml\n"
+req = (C.APP_DIR / "docker" / "requirements.txt").read_text() + "setuptools\nsnowflake-connector-python\nstriprtf\nbeautifulsoup4\nlxml\n"
 (out / "requirements.txt").write_text(req)
 mp = D.get_mapping(P["mapping"])
 tables = P["tables"] or list(mp["tables"])
@@ -72,10 +72,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SECRET=$(python3 -c "import json; print(json.load(open('license.json'))['SECRET'])")
 if command -v conda >/dev/null; then
-  conda create -y -p ./env -c conda-forge --override-channels python=3.10 openjdk=11
+  conda create -y -p ./env -c conda-forge --override-channels python=${PYTHON:-3.10} openjdk=${JAVA:-11}   # PYTHON=3.12 JAVA=17 ./setup_env.sh
   PY=./env/bin/python
 else
-  python3.10 -m venv ./env && PY=./env/bin/python
+  python3 -m venv ./env && PY=./env/bin/python          # Python 3.10, 3.11 or 3.12
 fi
 $PY -m pip install -q --upgrade pip
 $PY -m pip install -q torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
@@ -88,6 +88,7 @@ echo "ready: ./run.sh"
 set -euo pipefail
 cd "$(dirname "$0")"
 [ -d env/lib/jvm ] && export JAVA_HOME="$PWD/env/lib/jvm"
+export PYSPARK_PYTHON="$PWD/env/bin/python"            # Spark's workers: the same Python
 exec ./env/bin/python deid_job.py --config config.json "$@"
 ''')
 bucket = "gs://YOUR_BUCKET/deid"

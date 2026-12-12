@@ -174,6 +174,7 @@ def start_spark(cfg):
         log("Spark: the session already running")
         return s
     import sparknlp_jsl
+    os.environ.setdefault("PYSPARK_PYTHON", sys.executable)  # Spark's Python workers: this Python (Spark refuses two versions)
     keys = json.loads(Path(cfg.p("license")).read_text())
     os.environ.update({k: str(v) for k, v in keys.items() if v})
     sp = cfg.get("spark") or {}

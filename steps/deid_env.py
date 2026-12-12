@@ -5,7 +5,7 @@ With conda (found on the PATH, CONDA_EXE, or ~/miniconda3 / ~/anaconda3 / ~/mini
 with python=3.10 and openjdk=11 from conda-forge (no root needed). Without conda: a Python virtual environment (uv, else the
 app's Python) and the machine's own Java 11.
 
-params: name, method (auto | conda | venv), python (3.10 | 3.11), java (8 | 11 | 17: conda; a venv uses the machine's Java), ca_bundle (a CA file: pip, conda and Java trust it; for a company proxy that
+params: name, method (auto | conda | venv), python (3.10 | 3.11 | 3.12: numpy 1.26, needed by pyspark 3.5, has no 3.13+ build), java (8 | 11 | 17: conda; a venv uses the machine's Java), ca_bundle (a CA file: pip, conda and Java trust it; for a company proxy that
 inspects HTTPS), truststore (Java's: a cacerts file), rebuild (an environment with this name is replaced)
 Writes <app home>/envs/<name>/ (the environment) and <app home>/envs/<name>.json (what the runs need to use it).
 """
@@ -75,8 +75,8 @@ t0 = time.time()
 
 # ---- 1. Python (+ Java)
 PYV, JV = str(P.get("python") or "3.10"), str(P.get("java") or "11")
-if PYV not in ("3.10", "3.11") or JV not in ("8", "11", "17"):
-    raise SystemExit("Error: Python 3.10 or 3.11, Java 8, 11 or 17 (what Spark 3.5, torch and transformers support)")
+if PYV not in ("3.10", "3.11", "3.12") or JV not in ("8", "11", "17"):
+    raise SystemExit("Error: Python 3.10, 3.11 or 3.12, Java 8, 11 or 17 (what Spark 3.5, numpy 1.26, torch and transformers support)")
 method = P.get("method") or "auto"
 conda = find_conda() if method in ("auto", "conda") else None
 if method == "conda" and not conda:
@@ -115,7 +115,7 @@ sh([*pip, "torch==2.10.0", "--index-url", "https://download.pytorch.org/whl/cpu"
 say(3, "the app's packages (docker/requirements.txt)")
 sh([*pip, "-r", APP / "docker" / "requirements.txt"], env, "requirements")
 say(4, "Snowflake connector and the text tools")
-sh([*pip, "snowflake-connector-python", "striprtf", "beautifulsoup4", "lxml", "openpyxl"], env, "snowflake + text tools")
+sh([*pip, "setuptools", "snowflake-connector-python", "striprtf", "beautifulsoup4", "lxml", "openpyxl"], env, "snowflake + text tools")   # setuptools: distutils for pyspark 3.5 on Python 3.12
 
 # ---- 5. Spark NLP + Spark NLP for Healthcare, the licence's versions
 say(5, f"spark-nlp {keys.get('PUBLIC_VERSION')} + spark-nlp-jsl {keys['JSL_VERSION']}")
