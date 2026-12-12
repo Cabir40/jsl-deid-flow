@@ -241,6 +241,44 @@ def deid_run_start(body: dict = Body(...)):
     return JI.summary(c, _deid(D.start_run, c, body))
 
 
+@app.post("/api/deid/try")
+def deid_try_start(body: dict = Body(...)):
+    """{env, source, mapping, table, rows, pipeline, …}: a few rows of one table, before / after (the job's preview.json)"""
+    from . import deidsetup as D
+    c = cfg()
+    return JI.summary(c, _deid(D.start_try, c, body))
+
+
+@app.post("/api/deid/bundle")
+def deid_bundle_start(body: dict = Body(...)):
+    """the run's settings -> a bundle.zip job (script, utils, config, mapping, licence, pipeline, setup / run / Dataproc scripts)"""
+    from . import deidsetup as D
+    c = cfg()
+    return JI.summary(c, _deid(D.start_bundle, c, body))
+
+
+@app.get("/api/jobs/{name}/preview")
+def deid_preview(name: str):
+    import json as _json
+    try:
+        f = JI.job_dir(cfg(), name) / "preview.json"
+    except FileNotFoundError as e:
+        bad(e, 404)
+    return _json.loads(f.read_text()) if f.exists() else None
+
+
+@app.get("/api/jobs/{name}/bundle.zip")
+def deid_bundle_file(name: str):
+    try:
+        f = JI.job_dir(cfg(), name) / "bundle.zip"
+    except FileNotFoundError as e:
+        bad(e, 404)
+    if not f.exists():
+        bad(FileNotFoundError("no bundle (yet)"), 404)
+    what = (J.info(f.parent).get("params") or {}).get("what") or "script"
+    return FileResponse(f, filename=f"{'pipeline' if what == 'pipeline' else 'deid_script'}_{name}.zip", media_type="application/zip")
+
+
 @app.post("/api/jobs/{name}/pin")
 def pin_job(name: str, body: dict = Body(...)):
     """{on}: a favourite or not"""

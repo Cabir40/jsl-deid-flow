@@ -109,10 +109,10 @@ def ca_default() -> dict:
     return {"ca_bundle": pem, "truststore": jks}
 
 
-# ---------------------------------------------------------------- Snowflake connections (secrets)
+# ---------------------------------------------------------------- connections: Snowflake (a secret) or a local folder
 
 def _conn_dir() -> Path:
-    return C.SECRETS / "snowflake"
+    return C.SECRETS / "snowflake"                           # one JSON per connection (0600): Snowflake's has the token
 
 
 CONN_KEYS = ("account", "user", "role", "warehouse")
@@ -123,22 +123,34 @@ def connections() -> list[dict]:
     out = []
     for f in sorted(d.glob("*.json")) if d.exists() else []:
         c = json.loads(f.read_text())
-        out.append({"name": f.stem, **{k: c.get(k, "") for k in CONN_KEYS}, "has_token": bool(c.get("password")), "saved": f.stat().st_mtime})
+        t = c.get("type") or "snowflake"
+        out.append({"name": f.stem, "type": t, **({k: c.get(k, "") for k in CONN_KEYS} if t == "snowflake" else {"path": c.get("path", "")}),
+                    "has_token": bool(c.get("password")), "saved": f.stat().st_mtime})
     return out
 
 
 def save_connection(body: dict) -> dict:
+    """{name, type: snowflake | local, account, user, token, role, warehouse | path}"""
     name = _name(body.get("name"), "connection")
     f = _conn_dir() / f"{name}.json"
     old = json.loads(f.read_text()) if f.exists() else {}
-    c = {k: str(body.get(k) or "").strip() for k in CONN_KEYS}
+    t = body.get("type") or "snowflake"
+    if t == "local":
+        p = Path(str(body.get("path") or "").strip()).expanduser()
+        if not p.is_dir():
+            raise ValueError(f"{p}: no such folder on this machine")
+        _write(f, {"type": "local", "path": str(p.resolve())}, secret=True)
+        return {"name": name, "type": "local", "path": str(p.resolve())}
+    if t != "snowflake":
+        raise ValueError("type: snowflake or local (S3 / Blob / GCS come later)")
+    c = {"type": "snowflake", **{k: str(body.get(k) or "").strip() for k in CONN_KEYS}}
     if not c["account"] or not c["user"]:
         raise ValueError("account and user are needed")
     c["password"] = str(body.get("token") or "").strip() or old.get("password", "")          # empty: keep the saved one
     if not c["password"]:
         raise ValueError("the token (or password) is needed")
     _write(f, c, secret=True)
-    return {"name": name, **{k: c[k] for k in CONN_KEYS}, "has_token": True}
+    return {"name": name, "type": "snowflake", **{k: c[k] for k in CONN_KEYS}, "has_token": True}
 
 
 def delete_connection(name: str) -> dict:
@@ -146,13 +158,17 @@ def delete_connection(name: str) -> dict:
     return {"deleted": name}
 
 
-def connection_params(name: str) -> dict:
-    """the connector's parameters (only inside a job / a check: never to the browser)"""
+def connection(name: str) -> dict:
+    """a connection with its secret (only for jobs and checks: never to the browser)"""
     f = _conn_dir() / f"{_name(name, 'connection')}.json"
     if not f.exists():
-        raise FileNotFoundError(f"no Snowflake connection {name}")
-    c = json.loads(f.read_text())
-    return {k: v for k, v in c.items() if v}
+        raise FileNotFoundError(f"no connection {name}")
+    return {"type": "snowflake", **json.loads(f.read_text()), "_file": str(f)}
+
+
+def connection_params(name: str) -> dict:
+    c = connection(name)
+    return {k: v for k, v in c.items() if v and k not in ("type", "_file")}
 
 
 ASK = r'''
@@ -177,9 +193,15 @@ with snowflake.connector.connect(**{k: v for k, v in c.items() if v}, login_time
 def ask(conn: str, env_name: str, what: str, args: dict | None = None, timeout: int = 120) -> dict:
     """a question to Snowflake, asked by the environment's Python (it has the connector); the token stays in its file"""
     m = env(env_name)
-    f = _conn_dir() / f"{_name(conn, 'connection')}.json"
-    if not f.exists():
-        raise FileNotFoundError(f"no Snowflake connection {conn}")
+    c = connection(conn)
+    if c["type"] == "local":
+        p = Path(c["path"])
+        if what == "test":
+            tabs = sorted(d.name for d in p.iterdir() if d.is_dir() and any(d.glob("*.parquet"))) if p.is_dir() else []
+            return {"user": "-", "role": "-", "warehouse": "-", "version": "local folder", "databases": [], "tables": tabs,
+                    "ok": p.is_dir()}
+        raise ValueError("a local folder has no Snowflake columns to check against")
+    f = Path(c["_file"])
     r = subprocess.run([m["python"], "-c", ASK, str(f), what, json.dumps(args or {})], capture_output=True, text=True, timeout=timeout,
                        env={**os.environ, **env_vars(m)})
     if r.returncode:
@@ -236,7 +258,7 @@ def get_mapping(name: str) -> dict:
 
 
 def save_mapping(body: dict) -> dict:
-    """{name, database, schema, tables | text (the JSON) | path (a file on this machine)}"""
+    """{name, database, schema, tables | text (the JSON) | path (a file on this machine) | url (a download link)}"""
     name = _name(body.get("name"), "mapping")
     db, sc = str(body.get("database") or "").strip().upper(), str(body.get("schema") or "").strip().upper()
     if not re.fullmatch(r"[A-Z0-9_$]+", db) or not re.fullmatch(r"[A-Z0-9_$]+", sc):
@@ -244,6 +266,19 @@ def save_mapping(body: dict) -> dict:
     src = None
     if body.get("tables") is not None:
         tables = body["tables"]
+    elif body.get("url"):
+        import urllib.request
+        u = str(body["url"]).strip()
+        if not u.startswith(("http://", "https://")):
+            raise ValueError("a link: http:// or https://")
+        with urllib.request.urlopen(u, timeout=60) as r:
+            raw = r.read(50 * 2**20 + 1)
+        if len(raw) > 50 * 2**20:
+            raise ValueError("the mapping is over 50 MB")
+        try:
+            tables, src = json.loads(raw.decode("utf-8-sig")), u
+        except ValueError as e:
+            raise ValueError(f"the link gives no JSON mapping: {e}")
     elif body.get("path"):
         p = Path(str(body["path"])).expanduser()
         if not p.is_file():
@@ -277,30 +312,107 @@ def check_mapping(name: str, conn: str, env_name: str) -> dict:
     return {"tables": out, "only_in_snowflake": sorted(t for t in sf if t not in m["tables"])}
 
 
-# ---------------------------------------------------------------- runs
+# ---------------------------------------------------------------- runs, tries and bundles: one config.json for deid_job.py
 
-def start_run(cfg: dict, body: dict) -> Path:
-    m = env(str(body.get("env") or ""))
+def pipeline_dir(cfg: dict, name: str) -> Path:
+    d = {**C.named(cfg, "models", "pipelines"), **C.app_outputs(cfg, "pipeline")}.get(name)
+    if not d or not Path(d).exists():
+        raise FileNotFoundError(f"no pipeline {name}")
+    return Path(d)
+
+
+def run_params(cfg: dict, body: dict) -> dict:
+    """the form -> a run's checked settings (the same for a run, a try and a bundle)"""
     mp = get_mapping(str(body.get("mapping") or ""))
     tables = [t for t in (body.get("tables") or []) if t]
     bad = [t for t in tables if t not in mp["tables"]]
     if bad:
         raise ValueError(f"not in the mapping: {', '.join(bad)}")
+    src = connection(str(body.get("source") or ""))
     extract = body.get("extract") or "keep"
-    if extract not in ("skip", "keep", "fresh"):
+    if src["type"] == "local":
+        extract = "skip"
+    elif extract not in ("skip", "keep", "fresh"):
         raise ValueError("extract: skip, keep or fresh")
-    if extract != "skip":
-        connection_params(str(body.get("connection") or ""))                 # it exists
-    free = [t for t in (tables or mp["tables"]) if "free_text" in mp["tables"][t].values()]
-    if free and body.get("deidentify", True) and not (body.get("pipeline") or {}).get("name"):
-        raise ValueError(f"{len(free)} table(s) have free_text columns ({', '.join(free[:3])}…): choose a pipeline for them")
+    picked = tables or list(mp["tables"])
+    free = [t for t in picked if "free_text" in mp["tables"][t].values()]
+    pipe = str(body.get("pipeline") or "")
+    if free and body.get("deidentify", True) and not pipe:
+        raise ValueError(f"{len(free)} table(s) have free_text columns ({', '.join(free[:3])}{' …' if len(free) > 3 else ''}): choose a pipeline for them")
+    if pipe:
+        pipeline_dir(cfg, pipe)
     num = lambda k, d: int(body[k]) if str(body.get(k, "")).strip() not in ("", "None") else d   # noqa: E731
-    p = {"env": m["name"], "connection": body.get("connection") or "", "mapping": mp["name"], "tables": tables, "extract": extract,
-         "deidentify": bool(body.get("deidentify", True)), "files_per_batch": num("files_per_batch", 0), "seed": num("seed", 10),
-         "days": num("days", 14), "seconds": num("seconds", 1209600), "ref_source": body.get("ref_source") or "faker",
-         "unnormalized_date_mode": body.get("unnormalized_date_mode") or "skip", "pipeline": body.get("pipeline") or None,
-         "text_col": body.get("text_col") or "obfuscated", "blob_to_text": bool(body.get("blob_to_text"))}
-    what = "extract + de-identify" if p["deidentify"] and extract != "skip" else "de-identify" if p["deidentify"] else "extract"
-    label = f"{what} {mp['database']}.{mp['schema']} · {len(tables) or len(mp['tables'])} table(s) · {mp['name']} · env {m['name']}"
-    run_cfg = {**cfg}
-    return J.start(run_cfg, "deid_run", p, label, python=m["python"], env=env_vars(m))
+    target = str(body.get("target") or "").strip() or str(Path(cfg["data_dir"]) / "deid" / mp["database"] / mp["schema"])
+    return {"source": str(body.get("source")), "source_type": src["type"], "mapping": mp["name"], "tables": tables, "extract": extract,
+            "extract_method": body.get("extract_method") or "unload", "target": target, "deidentify": bool(body.get("deidentify", True)),
+            "files_per_batch": num("files_per_batch", 0), "seed": num("seed", 10), "days": num("days", 14), "seconds": num("seconds", 1209600),
+            "ref_source": body.get("ref_source") or "faker", "unnormalized_date_mode": body.get("unnormalized_date_mode") or "skip",
+            "pipeline": pipe, "text_col": body.get("text_col") or "obfuscated", "blob_to_text": bool(body.get("blob_to_text"))}
+
+
+def job_config(cfg: dict, p: dict, here: Path, bundle: bool = False) -> tuple[dict, dict]:
+    """a run's settings -> (config.json for deid_job.py, {path in the bundle: file or folder on this machine} to copy);
+    in the app (bundle False) every path is this machine's, the token comes from the connection's secret file"""
+    mp = get_mapping(p["mapping"])
+    files = {}
+    src = connection(p["source"])
+    conf = {"database": mp["database"], "schema": mp["schema"], "tables": p["tables"], "extract": p["extract"],
+            "extract_method": p["extract_method"], "deidentify": p["deidentify"], "files_per_batch": p["files_per_batch"],
+            "deid": {k: p[k] for k in ("seed", "days", "seconds", "ref_source", "unnormalized_date_mode")},
+            "blob_to_text": p["blob_to_text"], "spark": {"driver_memory": str((cfg.get("spark") or {}).get("driver_memory") or "auto")}}
+    lic = Path(cfg["license"])
+    (here / "mapping.json").write_text(json.dumps(mp["tables"], indent=1))
+    if bundle:
+        conf.update({"license": "license.json", "mapping": "mapping.json", "target": "output/deid", "extract_dir": "output/extracted"})
+        files["license.json"] = lic
+        if src["type"] == "snowflake":
+            conf["snowflake"] = {**{k: src.get(k, "") for k in CONN_KEYS}, "secrets_file": "snowflake_secret.json", "token_env": "SNOWFLAKE_TOKEN"}
+        else:
+            conf["extract_dir"], conf["extract"] = "input", "skip"
+    else:
+        conf.update({"license": str(lic), "mapping": str(here / "mapping.json"), "target": p["target"],
+                     "extract_dir": src["path"] if src["type"] == "local" else str(Path(cfg["data_dir"]) / "snowflake" / mp["database"] / mp["schema"])})
+        conf["spark"]["params"] = {k: str(v) for k, v in ((cfg.get("spark") or {}).get("params") or {}).items()}
+        if src["type"] == "snowflake":
+            conf["snowflake"] = {**{k: src.get(k, "") for k in CONN_KEYS}, "secrets_file": src["_file"]}
+    if p["pipeline"]:
+        from . import library as LB
+        pdir = pipeline_dir(cfg, p["pipeline"])
+        bert = [x for x in LB.bert_stage_paths(pdir) if x.get("model_dir")]
+        if bundle:
+            conf["pipeline"] = {"path": "pipeline", "text_col": p["text_col"]}
+            files["pipeline"] = pdir
+            if bert:
+                conf["pipeline"].update({"bert_model": "bert_model", "bert_utils": "vendor"})
+                files["bert_model"], files["vendor/predict_phi.py"] = Path(bert[0]["model_dir"]), C.APP_DIR / "vendor" / "predict_phi.py"
+        else:
+            conf["pipeline"] = {"path": str(pdir), "text_col": p["text_col"]}
+    return conf, files
+
+
+def _label(p: dict, what: str) -> str:
+    mp = get_mapping(p["mapping"])
+    n = len(p["tables"]) or len(mp["tables"])
+    return f"{what} {mp['database']}.{mp['schema']} · {', '.join(p['tables'][:3]) + (' …' if len(p['tables']) > 3 else '') if p['tables'] else f'all {n} tables'} · {p['source']}"
+
+
+def start_run(cfg: dict, body: dict) -> Path:
+    m = env(str(body.get("env") or ""))
+    p = {**run_params(cfg, body), "env": m["name"]}
+    what = "extract + de-identify" if p["deidentify"] and p["extract"] != "skip" else "de-identify" if p["deidentify"] else "extract"
+    return J.start(cfg, "deid_run", p, _label(p, what), python=m["python"], env=env_vars(m))
+
+
+def start_try(cfg: dict, body: dict) -> Path:
+    """a few rows of one table, before / after (nothing is written but the job's preview.json)"""
+    m = env(str(body.get("env") or ""))
+    p = {**run_params(cfg, {**body, "tables": [body.get("table")]}), "env": m["name"], "preview": max(1, min(int(body.get("rows") or 20), 500))}
+    return J.start(cfg, "deid_run", p, f"try {p['tables'][0]} · {p['preview']} rows · {p['source']}", python=m["python"], env=env_vars(m))
+
+
+def start_bundle(cfg: dict, body: dict) -> Path:
+    """what: script (everything but the pipeline) | pipeline (pipeline/ + bert_model/, to unzip next to the script)"""
+    p = {**run_params(cfg, body), "what": "pipeline" if body.get("what") == "pipeline" else "script"}
+    if p["what"] == "pipeline" and not p["pipeline"]:
+        raise ValueError("choose a pipeline first")
+    return J.start(cfg, "deid_bundle", p, f"pipeline zip {p['pipeline']}" if p["what"] == "pipeline" else _label(p, "script bundle"))

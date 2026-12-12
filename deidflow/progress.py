@@ -40,7 +40,7 @@ def parse(step: str, text: str, params: dict | None = None) -> dict:
     out = {"progress": None, "metrics": None, "result": None, "error": None}
 
     import stages as REG                             # a stage's own parser: stages/<category>/<stage>/progress.py
-    mod = REG.progress_module(step) if step not in ("fetch", "notebook", "flow_run", "update_libs", "build_many", "pipeline_try", "pipeline_notebook", "deid_env", "deid_run") else None
+    mod = REG.progress_module(step) if step not in ("fetch", "notebook", "flow_run", "update_libs", "build_many", "pipeline_try", "pipeline_notebook", "deid_env", "deid_run", "deid_bundle") else None
     if mod is not None:
         mod.parse(L, params, out)
 
@@ -75,7 +75,7 @@ def parse(step: str, text: str, params: dict | None = None) -> dict:
             done = b if out["result"] else a - 1
             out["progress"] = {"done": done, "total": b, "pct": done / b, "text": f"{a}/{b} · {m.group(3)}"}
 
-    elif step in ("deid_env", "deid_run"):          # the De-identification page's jobs: [progress] k/n text, then [<step>] result
+    elif step in ("deid_env", "deid_run", "deid_bundle"):          # the De-identification page's jobs: [progress] k/n text, then [<step>] result
         m = _last(re.compile(r"^\[progress\] (\d+)/(\d+) (.*)$"), L)
         out["result"] = step_result(step, L)
         if m:
